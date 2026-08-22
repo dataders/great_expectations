@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING, Any, Optional, Tuple, cast
 import great_expectations.exceptions as gx_exceptions
 from great_expectations.compatibility.duckdb import duckdb
 from great_expectations.compatibility.pandas import pandas as pd
+from great_expectations.compatibility.polars import polars as pl
+from great_expectations.compatibility.pyarrow import pyarrow as pa
 from great_expectations.compatibility.typing_extensions import override
 from great_expectations.core.batch import BatchMarkers
 from great_expectations.core.batch_spec import (
@@ -79,17 +81,33 @@ class DuckDBExecutionEngine(ExecutionEngine):
     def close(self) -> None:
         self._connection.close()
 
+    def _relation_from_runtime_data(self, batch_data: Any) -> duckdb.DuckDBPyRelation:
+        """Converts supported in-memory batch data into a DuckDB relation.
+
+        `duckdb.DuckDBPyRelation` is returned as-is. `pyarrow.Table` and `polars.DataFrame`
+        are handed to DuckDB's Arrow interop (`connection.from_arrow`), which scans the
+        underlying Arrow buffers directly rather than copying through pandas. Only a
+        `pandas.DataFrame` goes through `connection.from_df`, since that's the one format
+        DuckDB can't scan zero-copy.
+        """
+        if isinstance(batch_data, duckdb.DuckDBPyRelation):
+            return batch_data
+        if pa and isinstance(batch_data, pa.Table):
+            return self.connection.from_arrow(batch_data)
+        if pl and isinstance(batch_data, pl.DataFrame):
+            return self.connection.from_arrow(batch_data)
+        if pd and isinstance(batch_data, pd.DataFrame):
+            return self.connection.from_df(batch_data)
+        raise gx_exceptions.GreatExpectationsError(  # noqa: TRY003 # FIXME CoP
+            "DuckDBExecutionEngine requires batch data that is a pandas DataFrame, a "
+            "pyarrow.Table, a polars.DataFrame, a duckdb.DuckDBPyRelation, or a "
+            "DuckDBBatchData object."
+        )
+
     @override
     def load_batch_data(self, batch_id: str, batch_data) -> None:
-        if pd and isinstance(batch_data, pd.DataFrame):
-            batch_data = DuckDBBatchData(self, self.connection.from_df(batch_data))
-        elif isinstance(batch_data, duckdb.DuckDBPyRelation):
-            batch_data = DuckDBBatchData(self, batch_data)
-        elif not isinstance(batch_data, DuckDBBatchData):
-            raise gx_exceptions.GreatExpectationsError(  # noqa: TRY003 # FIXME CoP
-                "DuckDBExecutionEngine requires batch data that is a pandas DataFrame, a "
-                "duckdb.DuckDBPyRelation, or a DuckDBBatchData object."
-            )
+        if not isinstance(batch_data, DuckDBBatchData):
+            batch_data = DuckDBBatchData(self, self._relation_from_runtime_data(batch_data))
         super().load_batch_data(batch_id=batch_id, batch_data=batch_data)
 
     @override
@@ -114,13 +132,15 @@ class DuckDBExecutionEngine(ExecutionEngine):
                 )
             if isinstance(batch_data, DuckDBBatchData):
                 relation = batch_data.relation
-            elif pd and isinstance(batch_data, pd.DataFrame):
-                relation = self.connection.from_df(batch_data)
             else:
-                raise gx_exceptions.ExecutionEngineError(  # noqa: TRY003 # FIXME CoP
-                    "RuntimeDataBatchSpec must provide a pandas DataFrame or DuckDBBatchData "
-                    "object for DuckDBExecutionEngine."
-                )
+                try:
+                    relation = self._relation_from_runtime_data(batch_data)
+                except gx_exceptions.GreatExpectationsError as e:
+                    raise gx_exceptions.ExecutionEngineError(  # noqa: TRY003 # FIXME CoP
+                        "RuntimeDataBatchSpec must provide a pandas DataFrame, pyarrow.Table, "
+                        "polars.DataFrame, duckdb.DuckDBPyRelation, or DuckDBBatchData object "
+                        "for DuckDBExecutionEngine."
+                    ) from e
             batch_spec.batch_data = "DuckDBRelation"
         elif isinstance(batch_spec, PathBatchSpec):
             path = batch_spec.path

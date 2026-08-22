@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+import duckdb
 import pandas as pd
 import pytest
 
+import great_expectations.exceptions as gx_exceptions
+from great_expectations.compatibility.polars import polars as pl
+from great_expectations.compatibility.pyarrow import pyarrow as pa
+from great_expectations.core.batch_spec import RuntimeDataBatchSpec
 from great_expectations.execution_engine import DuckDBExecutionEngine
 from great_expectations.execution_engine.duckdb_batch_data import DuckDBBatchData
 from great_expectations.expectations.row_conditions import Column
@@ -104,3 +109,109 @@ class TestResolveMetricBundle:
         condition = Column("a") > 2
         domain_kwargs = {"batch_id": "batch1", "row_condition": condition}
         assert _resolve(duckdb_engine, "table.row_count", domain_kwargs) == 3
+
+
+@pytest.fixture
+def sample_dict() -> dict:
+    return {"a": [1, 2, 3, 4, 10], "b": ["x", "y", None, "z", "w"]}
+
+
+EXPECTED_ROWS = [(1, "x"), (2, "y"), (3, None), (4, "z"), (10, "w")]
+
+
+class TestZeroCopyIngest:
+    """A batch created from an in-memory pyarrow.Table, polars.DataFrame, or
+    duckdb.DuckDBPyRelation should scan the caller's data directly through DuckDB's Arrow
+    interop, never materializing a pandas DataFrame along the way."""
+
+    def test_load_batch_data_from_pyarrow_table(self, sample_dict):
+        engine = DuckDBExecutionEngine()
+        engine.load_batch_data("batch1", pa.table(sample_dict))
+        batch_data = engine.batch_manager.active_batch_data
+        assert isinstance(batch_data, DuckDBBatchData)
+        assert batch_data.relation.fetchall() == EXPECTED_ROWS
+
+    def test_load_batch_data_from_polars_dataframe(self, sample_dict):
+        engine = DuckDBExecutionEngine()
+        engine.load_batch_data("batch1", pl.DataFrame(sample_dict))
+        batch_data = engine.batch_manager.active_batch_data
+        assert isinstance(batch_data, DuckDBBatchData)
+        assert batch_data.relation.fetchall() == EXPECTED_ROWS
+
+    def test_load_batch_data_from_duckdb_relation(self, sample_dict):
+        # Simulates a caller who already holds a DuckDB relation (e.g. from a prior
+        # query) rather than a dataframe.
+        source_relation = duckdb.connect(":memory:").from_arrow(pa.table(sample_dict))
+        engine = DuckDBExecutionEngine()
+        engine.load_batch_data("batch1", source_relation)
+        batch_data = engine.batch_manager.active_batch_data
+        assert isinstance(batch_data, DuckDBBatchData)
+        assert batch_data.relation.fetchall() == EXPECTED_ROWS
+
+    def test_get_batch_data_and_markers_from_pyarrow_table(self, sample_dict):
+        engine = DuckDBExecutionEngine()
+        batch_data, markers = engine.get_batch_data_and_markers(
+            RuntimeDataBatchSpec(batch_data=pa.table(sample_dict))
+        )
+        assert batch_data.relation.fetchall() == EXPECTED_ROWS
+        assert markers["ge_load_time"] is not None
+
+    def test_get_batch_data_and_markers_from_polars_dataframe(self, sample_dict):
+        engine = DuckDBExecutionEngine()
+        batch_data, _markers = engine.get_batch_data_and_markers(
+            RuntimeDataBatchSpec(batch_data=pl.DataFrame(sample_dict))
+        )
+        assert batch_data.relation.fetchall() == EXPECTED_ROWS
+
+    def test_unsupported_batch_data_type_raises(self):
+        engine = DuckDBExecutionEngine()
+        with pytest.raises(gx_exceptions.GreatExpectationsError):
+            engine.load_batch_data("batch1", [1, 2, 3])
+
+    def test_pyarrow_ingest_never_touches_pandas(self, sample_dict, mocker):
+        # pyarrow.Table is an immutable extension type, so its methods can't be mocked
+        # directly; asserting `from_df` is untouched is the meaningful check here, since
+        # that's the only place this engine would materialize a pandas DataFrame.
+        from_df_spy = mocker.patch.object(duckdb.DuckDBPyConnection, "from_df")
+
+        engine = DuckDBExecutionEngine()
+        engine.load_batch_data("batch1", pa.table(sample_dict))
+
+        from_df_spy.assert_not_called()
+        assert engine.batch_manager.active_batch_data.relation.fetchall() == EXPECTED_ROWS
+
+    def test_polars_ingest_never_touches_pandas(self, sample_dict, mocker):
+        from_df_spy = mocker.patch.object(duckdb.DuckDBPyConnection, "from_df")
+        to_pandas_spy = mocker.spy(pl.DataFrame, "to_pandas")
+
+        engine = DuckDBExecutionEngine()
+        engine.load_batch_data("batch1", pl.DataFrame(sample_dict))
+
+        from_df_spy.assert_not_called()
+        to_pandas_spy.assert_not_called()
+        assert engine.batch_manager.active_batch_data.relation.fetchall() == EXPECTED_ROWS
+
+    def test_duckdb_relation_ingest_never_touches_pandas(self, sample_dict, mocker):
+        from_df_spy = mocker.patch.object(duckdb.DuckDBPyConnection, "from_df")
+
+        source_relation = duckdb.connect(":memory:").from_arrow(pa.table(sample_dict))
+        engine = DuckDBExecutionEngine()
+        engine.load_batch_data("batch1", source_relation)
+
+        from_df_spy.assert_not_called()
+        assert engine.batch_manager.active_batch_data.relation.fetchall() == EXPECTED_ROWS
+
+    def test_pandas_ingest_still_uses_from_df(self, sample_dict, mocker):
+        # Baseline: pandas is the one format DuckDB can't scan zero-copy, so this is the
+        # one case where `from_df` should actually run. Capture the real bound method
+        # before patching so the spy still does the real conversion.
+        engine = DuckDBExecutionEngine()
+        real_from_df = engine.connection.from_df
+        from_df_spy = mocker.patch.object(
+            duckdb.DuckDBPyConnection, "from_df", side_effect=real_from_df
+        )
+
+        engine.load_batch_data("batch1", pd.DataFrame(sample_dict))
+
+        from_df_spy.assert_called_once()
+        assert engine.batch_manager.active_batch_data.relation.fetchall() == EXPECTED_ROWS

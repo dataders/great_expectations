@@ -1,15 +1,21 @@
 from __future__ import annotations
 
 from pprint import pformat as pf
-from typing import TYPE_CHECKING, ClassVar, Dict, List, Literal, Optional, Type
+from typing import TYPE_CHECKING, Any, ClassVar, Dict, List, Literal, Optional, Type
 
+import great_expectations.exceptions as gx_exceptions
 from great_expectations._docs_decorators import public_api
 from great_expectations.compatibility import pydantic
+from great_expectations.compatibility.duckdb import duckdb
+from great_expectations.compatibility.pandas import pandas as pd
+from great_expectations.compatibility.polars import polars as pl
+from great_expectations.compatibility.pyarrow import pyarrow as pa
 from great_expectations.compatibility.typing_extensions import override
 from great_expectations.core.batch import LegacyBatchDefinition
-from great_expectations.core.batch_spec import PathBatchSpec
+from great_expectations.core.batch_spec import PathBatchSpec, RuntimeDataBatchSpec
 from great_expectations.core.id_dict import IDDict
 from great_expectations.datasource.fluent import BatchParameters, BatchRequest
+from great_expectations.datasource.fluent.batch_identifier_util import make_batch_identifier
 from great_expectations.datasource.fluent.constants import _DATA_CONNECTOR_NAME
 from great_expectations.datasource.fluent.interfaces import Batch, DataAsset, Datasource
 from great_expectations.exceptions.exceptions import BuildBatchRequestError
@@ -19,6 +25,20 @@ if TYPE_CHECKING:
     from great_expectations.core.partitioners import ColumnPartitioner
     from great_expectations.datasource.fluent.data_connector.batch_filter import BatchSlice
     from great_expectations.datasource.fluent.interfaces import BatchMetadata
+
+
+def _is_in_memory_data(value: Any) -> bool:
+    """True for the in-memory, columnar objects DuckDB can scan without a pandas
+    round-trip: a duckdb.DuckDBPyRelation directly, or anything DuckDB reads via Arrow
+    (pyarrow.Table, polars.DataFrame). A pandas.DataFrame is also accepted, for parity
+    with other datasources, though DuckDB has to materialize that one via `from_df`.
+    """
+    return (
+        (bool(duckdb) and isinstance(value, duckdb.DuckDBPyRelation))
+        or (bool(pa) and isinstance(value, pa.Table))
+        or (bool(pl) and isinstance(value, pl.DataFrame))
+        or (bool(pd) and isinstance(value, pd.DataFrame))
+    )
 
 
 @public_api
@@ -131,6 +151,117 @@ class _DuckDBDataAsset(DataAsset):
         )
 
 
+class DataFrameAsset(_DuckDBDataAsset):
+    """A DuckDB DataAsset backed by data already in memory.
+
+    Accepts a pandas.DataFrame, pyarrow.Table, polars.DataFrame, or duckdb.DuckDBPyRelation.
+    Everything but pandas.DataFrame is handed to DuckDB zero-copy, via its Arrow interop.
+    """
+
+    type: Literal["dataframe"] = "dataframe"
+
+    class Config:
+        extra = pydantic.Extra.forbid
+
+    @override
+    def build_batch_request(
+        self,
+        options: Optional[BatchParameters] = None,
+        batch_slice: Optional[BatchSlice] = None,
+        partitioner: Optional[ColumnPartitioner] = None,
+    ) -> BatchRequest:
+        """A batch request that can be used to obtain batches for this DataAsset.
+
+        Args:
+            options: This should have 1 key, 'dataframe', whose value is the in-memory
+                data to validate (a pandas.DataFrame, pyarrow.Table, polars.DataFrame, or
+                duckdb.DuckDBPyRelation).
+            batch_slice: This is not currently supported and must be None for this data asset.
+            partitioner: This is not currently supported and must be None for this data asset.
+
+        Returns:
+            A BatchRequest object that can be used to obtain a batch from an Asset by calling
+            the get_batch method.
+        """
+        if batch_slice is not None:
+            raise BuildBatchRequestError(
+                message="batch_slice is not currently supported for this DataAsset "
+                "and must be None."
+            )
+
+        if partitioner is not None:
+            raise BuildBatchRequestError(
+                message="partitioner is not currently supported for this DataAsset "
+                "and must be None."
+            )
+
+        if not (options is not None and "dataframe" in options and len(options) == 1):
+            raise BuildBatchRequestError(message="options must contain exactly 1 key, 'dataframe'.")
+
+        if not _is_in_memory_data(options["dataframe"]):
+            raise BuildBatchRequestError(
+                message="Cannot build batch request for dataframe asset without a pandas "
+                "DataFrame, pyarrow.Table, polars.DataFrame, or duckdb.DuckDBPyRelation"
+            )
+
+        return BatchRequest(
+            datasource_name=self.datasource.name,
+            data_asset_name=self.name,
+            options=options,
+        )
+
+    @override
+    def _validate_batch_request(self, batch_request: BatchRequest) -> None:
+        if not (
+            batch_request.datasource_name == self.datasource.name
+            and batch_request.data_asset_name == self.name
+            and batch_request.options
+            and len(batch_request.options) == 1
+            and "dataframe" in batch_request.options
+            and _is_in_memory_data(batch_request.options["dataframe"])
+        ):
+            raise gx_exceptions.InvalidBatchRequestError(  # noqa: TRY003 # FIXME CoP
+                "BatchRequest for a DuckDB DataFrameAsset must have a 'dataframe' option "
+                "whose value is a pandas.DataFrame, pyarrow.Table, polars.DataFrame, or "
+                f"duckdb.DuckDBPyRelation, but got:\n{pf(batch_request.dict())}\n"
+            )
+
+    @override
+    def get_batch_identifiers_list(self, batch_request: BatchRequest) -> List[dict]:
+        return [IDDict(batch_request.options)]
+
+    @override
+    def get_batch(self, batch_request: BatchRequest) -> Batch:
+        self._validate_batch_request(batch_request)
+
+        batch_spec = RuntimeDataBatchSpec(batch_data=batch_request.options["dataframe"])
+        execution_engine: DuckDBExecutionEngine = self.datasource.get_execution_engine()
+        data, markers = execution_engine.get_batch_data_and_markers(batch_spec=batch_spec)
+
+        batch_definition = LegacyBatchDefinition(
+            datasource_name=self.datasource.name,
+            data_connector_name=_DATA_CONNECTOR_NAME,
+            data_asset_name=self.name,
+            batch_identifiers=make_batch_identifier(batch_request.options),
+            batch_spec_passthrough=None,
+        )
+
+        batch_metadata: BatchMetadata = self._get_batch_metadata_from_batch_request(
+            batch_request=batch_request, ignore_options=("dataframe",)
+        )
+
+        return Batch(
+            datasource=self.datasource,
+            data_asset=self,
+            batch_request=batch_request,
+            data=data,
+            metadata=batch_metadata,
+            batch_markers=markers,
+            batch_spec=batch_spec,
+            batch_definition=batch_definition,
+        )
+
+
 class CSVAsset(_DuckDBDataAsset):
     type: Literal["csv"] = "csv"
     path: str
@@ -170,10 +301,10 @@ class DuckDBDatasource(Datasource):
             DataAsset objects.
     """
 
-    asset_types: ClassVar[List[Type[DataAsset]]] = [CSVAsset, ParquetAsset]
+    asset_types: ClassVar[List[Type[DataAsset]]] = [CSVAsset, ParquetAsset, DataFrameAsset]
 
     type: Literal["duckdb"] = "duckdb"
-    assets: List[CSVAsset | ParquetAsset] = []
+    assets: List[CSVAsset | ParquetAsset | DataFrameAsset] = []
 
     @property
     @override
@@ -234,6 +365,31 @@ class DuckDBDatasource(Datasource):
             name=name,
             path=path,
             reader_options=reader_options or {},
+            batch_metadata=batch_metadata or {},
+        )
+        return self._add_asset(asset)
+
+    @public_api
+    def add_dataframe_asset(
+        self,
+        name: str,
+        batch_metadata: Optional[BatchMetadata] = None,
+    ) -> DataFrameAsset:
+        """Adds a DataFrame asset to this datasource, for validating data already in memory.
+
+        DuckDB scans a pyarrow.Table, polars.DataFrame, or duckdb.DuckDBPyRelation passed to
+        this asset's batch directly, with no pandas round-trip. A pandas.DataFrame is also
+        accepted, for parity with other datasources.
+
+        Args:
+            name: The name of this asset.
+            batch_metadata: An arbitrary dictionary for a caller to annotate the asset.
+
+        Returns:
+            The DataFrameAsset added.
+        """
+        asset = DataFrameAsset(
+            name=name,
             batch_metadata=batch_metadata or {},
         )
         return self._add_asset(asset)

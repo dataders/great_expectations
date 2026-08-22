@@ -32,6 +32,9 @@
                     },
                     {
                         "$ref": "#/definitions/ParquetAsset"
+                    },
+                    {
+                        "$ref": "#/definitions/DataFrameAsset"
                     }
                 ]
             }
@@ -646,6 +649,53 @@
             "required": [
                 "name",
                 "path"
+            ],
+            "additionalProperties": false
+        },
+        "DataFrameAsset": {
+            "title": "DataFrameAsset",
+            "description": "A DuckDB DataAsset backed by data already in memory.\n\nAccepts a pandas.DataFrame, pyarrow.Table, polars.DataFrame, or duckdb.DuckDBPyRelation.\nEverything but pandas.DataFrame is handed to DuckDB zero-copy, via its Arrow interop.",
+            "type": "object",
+            "properties": {
+                "name": {
+                    "title": "Name",
+                    "type": "string"
+                },
+                "type": {
+                    "title": "Type",
+                    "default": "dataframe",
+                    "enum": [
+                        "dataframe"
+                    ],
+                    "type": "string"
+                },
+                "id": {
+                    "title": "Id",
+                    "description": "DataAsset id",
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "order_by": {
+                    "title": "Order By",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/Sorter"
+                    }
+                },
+                "batch_metadata": {
+                    "title": "Batch Metadata",
+                    "type": "object"
+                },
+                "batch_definitions": {
+                    "title": "Batch Definitions",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/BatchDefinition"
+                    }
+                }
+            },
+            "required": [
+                "name"
             ],
             "additionalProperties": false
         }

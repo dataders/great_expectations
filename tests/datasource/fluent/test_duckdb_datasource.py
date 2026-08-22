@@ -1,13 +1,19 @@
 from __future__ import annotations
 
+import duckdb
+import pandas as pd
 import pytest
 
 import great_expectations as gx
+from great_expectations.compatibility.polars import polars as pl
+from great_expectations.compatibility.pyarrow import pyarrow as pa
 from great_expectations.datasource.fluent.duckdb_datasource import (
     CSVAsset,
+    DataFrameAsset,
     DuckDBDatasource,
     ParquetAsset,
 )
+from great_expectations.exceptions.exceptions import BuildBatchRequestError
 from great_expectations.execution_engine.duckdb_batch_data import DuckDBBatchData
 
 pytestmark = pytest.mark.unit
@@ -62,8 +68,6 @@ def test_add_parquet_asset(duckdb_datasource: DuckDBDatasource):
 
 
 def test_build_batch_request_rejects_options(duckdb_datasource: DuckDBDatasource, csv_path: str):
-    from great_expectations.exceptions.exceptions import BuildBatchRequestError
-
     asset = duckdb_datasource.add_csv_asset(name="my_csv", path=csv_path)
     with pytest.raises(BuildBatchRequestError):
         asset.build_batch_request(options={"unsupported": "value"})
@@ -161,3 +165,143 @@ class TestMapExpectationsAgainstDuckDBCSV:
         result = validator.expect_column_values_to_be_between(column="a", min_value=1, max_value=5)
         assert not result.success
         assert result.result["partial_unexpected_list"] == [10]
+
+
+@pytest.fixture
+def sample_data() -> dict:
+    return {"a": [1, 2, 3, 4, 10], "b": ["x", "y", None, "z", "w"]}
+
+
+EXPECTED_ROWS = [(1, "x"), (2, "y"), (3, None), (4, "z"), (10, "w")]
+
+
+class TestDataFrameAsset:
+    def test_add_dataframe_asset(self, duckdb_datasource: DuckDBDatasource):
+        asset = duckdb_datasource.add_dataframe_asset(name="my_df")
+        assert isinstance(asset, DataFrameAsset)
+        assert duckdb_datasource.get_asset("my_df") is asset
+
+    def test_build_batch_request_requires_dataframe_key(
+        self, duckdb_datasource: DuckDBDatasource, sample_data: dict
+    ):
+        asset = duckdb_datasource.add_dataframe_asset(name="my_df")
+        with pytest.raises(BuildBatchRequestError):
+            asset.build_batch_request(options={})
+        with pytest.raises(BuildBatchRequestError):
+            asset.build_batch_request(options={"dataframe": pd.DataFrame(sample_data), "x": 1})
+
+    def test_build_batch_request_rejects_unsupported_value(
+        self, duckdb_datasource: DuckDBDatasource
+    ):
+        asset = duckdb_datasource.add_dataframe_asset(name="my_df")
+        with pytest.raises(BuildBatchRequestError):
+            asset.build_batch_request(options={"dataframe": [1, 2, 3]})
+
+    @pytest.mark.parametrize(
+        "make_data",
+        [
+            pytest.param(lambda d: pd.DataFrame(d), id="pandas"),
+            pytest.param(lambda d: pa.table(d), id="pyarrow"),
+            pytest.param(lambda d: pl.DataFrame(d), id="polars"),
+            pytest.param(
+                lambda d: duckdb.connect(":memory:").from_arrow(pa.table(d)),
+                id="duckdb_relation",
+            ),
+        ],
+    )
+    def test_get_batch_matches_pandas_baseline(
+        self, duckdb_datasource: DuckDBDatasource, sample_data: dict, make_data
+    ):
+        asset = duckdb_datasource.add_dataframe_asset(name="candidate")
+        batch_request = asset.build_batch_request(options={"dataframe": make_data(sample_data)})
+        batch = asset.get_batch(batch_request)
+
+        assert isinstance(batch.data, DuckDBBatchData)
+        assert batch.data.relation.fetchall() == EXPECTED_ROWS
+
+    def test_arrow_ingest_never_touches_pandas(
+        self, duckdb_datasource: DuckDBDatasource, sample_data: dict, mocker
+    ):
+        from_df_spy = mocker.patch.object(duckdb.DuckDBPyConnection, "from_df")
+
+        asset = duckdb_datasource.add_dataframe_asset(name="arrow")
+        batch = asset.get_batch(
+            asset.build_batch_request(options={"dataframe": pa.table(sample_data)})
+        )
+
+        from_df_spy.assert_not_called()
+        assert batch.data.relation.fetchall() == EXPECTED_ROWS
+
+    def test_polars_ingest_never_touches_pandas(
+        self, duckdb_datasource: DuckDBDatasource, sample_data: dict, mocker
+    ):
+        from_df_spy = mocker.patch.object(duckdb.DuckDBPyConnection, "from_df")
+
+        asset = duckdb_datasource.add_dataframe_asset(name="polars")
+        batch = asset.get_batch(
+            asset.build_batch_request(options={"dataframe": pl.DataFrame(sample_data)})
+        )
+
+        from_df_spy.assert_not_called()
+        assert batch.data.relation.fetchall() == EXPECTED_ROWS
+
+
+class TestValidateDataFrameAssetExpectations:
+    """Runs the same expectations as TestExpectationsAgainstDuckDBCSV /
+    TestMapExpectationsAgainstDuckDBCSV, but against in-memory Arrow/polars/relation data
+    instead of a CSV file, to confirm the zero-copy path produces identical results."""
+
+    def _validator(self, duckdb_datasource: DuckDBDatasource, data, *, name: str):
+        asset = duckdb_datasource.add_dataframe_asset(name=name)
+        context = duckdb_datasource.data_context
+        assert context is not None
+        batch_request = asset.build_batch_request(options={"dataframe": data})
+        return context.get_validator(batch_request=batch_request)
+
+    @pytest.mark.parametrize(
+        "make_data",
+        [
+            pytest.param(lambda d: pa.table(d), id="pyarrow"),
+            pytest.param(lambda d: pl.DataFrame(d), id="polars"),
+            pytest.param(
+                lambda d: duckdb.connect(":memory:").from_arrow(pa.table(d)),
+                id="duckdb_relation",
+            ),
+        ],
+    )
+    def test_row_count_and_mean_expectations_pass(
+        self, duckdb_datasource: DuckDBDatasource, sample_data: dict, make_data
+    ):
+        validator = self._validator(duckdb_datasource, make_data(sample_data), name="candidate")
+
+        row_count_result = validator.expect_table_row_count_to_equal(5)
+        assert row_count_result.success
+
+        mean_result = validator.expect_column_mean_to_be_between(
+            column="a", min_value=3, max_value=5
+        )
+        assert mean_result.success
+        assert mean_result.result["observed_value"] == 4.0
+
+    @pytest.mark.parametrize(
+        "make_data",
+        [
+            pytest.param(lambda d: pa.table(d), id="pyarrow"),
+            pytest.param(lambda d: pl.DataFrame(d), id="polars"),
+        ],
+    )
+    def test_not_be_null_matches_pandas_baseline(
+        self, duckdb_datasource: DuckDBDatasource, sample_data: dict, make_data
+    ):
+        baseline_validator = self._validator(
+            duckdb_datasource, pd.DataFrame(sample_data), name="baseline"
+        )
+        baseline_result = baseline_validator.expect_column_values_to_not_be_null(column="b")
+
+        candidate_validator = self._validator(
+            duckdb_datasource, make_data(sample_data), name="candidate"
+        )
+        candidate_result = candidate_validator.expect_column_values_to_not_be_null(column="b")
+
+        assert candidate_result.success == baseline_result.success
+        assert candidate_result.result == baseline_result.result
