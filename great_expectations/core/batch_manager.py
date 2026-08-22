@@ -168,3 +168,13 @@ class BatchManager:
         """
         self._batch_data_cache[batch_id] = batch_data
         self._active_batch_data_id = batch_id
+
+    def remove_batch_data(self, batch_id: str) -> Optional[BatchDataUnion]:
+        """Remove and return cached BatchData without imposing backend cleanup semantics."""
+        batch_data = self._batch_data_cache.pop(batch_id, None)
+        self._batch_cache.pop(batch_id, None)
+        if self._active_batch_data_id == batch_id:
+            self._active_batch_data_id = None
+        if self._active_batch_id == batch_id:
+            self._active_batch_id = None
+        return batch_data

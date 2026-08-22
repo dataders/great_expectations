@@ -7,10 +7,15 @@ from great_expectations.core.metric_function_types import (
     SummarizationMetricNameSuffixes,
 )
 from great_expectations.execution_engine import (
+    DuckDBExecutionEngine,
     ExecutionEngine,
     PandasExecutionEngine,
     SparkDFExecutionEngine,
     SqlAlchemyExecutionEngine,
+)
+from great_expectations.execution_engine.metric_execution_plan import (
+    ColumnReference,
+    NullPredicate,
 )
 from great_expectations.expectations.metrics.map_metric_provider import (
     ColumnMapMetricProvider,
@@ -43,6 +48,10 @@ class ColumnValuesNull(ColumnMapMetricProvider):
     @column_condition_partial(engine=SparkDFExecutionEngine)
     def _spark(cls, column, **kwargs):
         return column.isNull()
+
+    @column_condition_partial(engine=DuckDBExecutionEngine)
+    def _duckdb(cls, column, _column_name, **kwargs):
+        return NullPredicate(ColumnReference(_column_name), is_null=True)
 
 
 class ColumnValuesNullCount(MetricProvider):
