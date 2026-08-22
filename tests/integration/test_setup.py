@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from packaging.requirements import Requirement
 
 # Add the project root to the Python path so we can import from setup.py
 project_root = Path(__file__).parent.parent.parent
@@ -107,3 +108,26 @@ class TestSetupIntegration:
             "`oracle` is now a published extra. If that is intended, delete this test "
             "and add the install row to the SQL dialect installation-commands table."
         )
+
+    @pytest.mark.filesystem
+    @pytest.mark.parametrize("python_version", ("3.10", "3.11", "3.12", "3.13"))
+    def test_snowflake_extra_includes_pyarrow(self, python_version: str) -> None:
+        original_cwd = Path.cwd()
+        try:
+            os.chdir(project_root)
+            snowflake_requirements = [
+                Requirement(requirement) for requirement in get_extras_require()["snowflake"]
+            ]
+        finally:
+            os.chdir(original_cwd)
+
+        pyarrow_requirements = [
+            requirement
+            for requirement in snowflake_requirements
+            if requirement.name.lower() == "pyarrow"
+        ]
+        assert any(
+            requirement.marker is None
+            or requirement.marker.evaluate({"python_version": python_version})
+            for requirement in pyarrow_requirements
+        ), f"snowflake extra does not install PyArrow on Python {python_version}"

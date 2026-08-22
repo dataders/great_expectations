@@ -4,9 +4,11 @@ import pandas as pd
 import pytest
 
 from great_expectations import get_context
+from great_expectations.compatibility.pyarrow import pyarrow as pa
 from great_expectations.compatibility.snowflake import SNOWFLAKE_TYPES
 from great_expectations.compatibility.sqlalchemy import sqltypes
 from great_expectations.datasource.fluent import TestConnectionError
+from great_expectations.datasource.fluent.snowflake_datasource import SnowflakeDatasource
 from great_expectations.expectations import (
     ExpectColumnDistinctValuesToContainSet,
     ExpectColumnSumToBeBetween,
@@ -14,7 +16,48 @@ from great_expectations.expectations import (
     ExpectColumnValuesToBeOfType,
 )
 from tests.integration.test_utils.data_source_config import SnowflakeDatasourceTestConfig
-from tests.integration.test_utils.data_source_config.snowflake import SnowflakeBatchTestSetup
+from tests.integration.test_utils.data_source_config.snowflake import (
+    SnowflakeBatchTestSetup,
+    SnowflakeConnectionConfig,
+)
+
+
+@pytest.mark.integration
+@pytest.mark.snowflake
+def test_query_arrow_record_batches_returns_record_batches_from_snowflake():
+    config = SnowflakeConnectionConfig()  # type: ignore[call-arg] # retrieves env vars
+    context = get_context(mode="ephemeral")
+    connection_args = {
+        "name": "snowflake-arrow-record-batches",
+        "account": config.SNOWFLAKE_ACCOUNT,
+        "user": config.SNOWFLAKE_USER,
+        "database": config.SNOWFLAKE_DATABASE,
+        "schema": "INFORMATION_SCHEMA",
+        "warehouse": config.SNOWFLAKE_WAREHOUSE,
+        "role": config.SNOWFLAKE_ROLE,
+    }
+    if config.private_key:
+        datasource = context.data_sources.add_snowflake(
+            private_key=config.private_key,
+            **connection_args,
+        )
+    else:
+        assert config.SNOWFLAKE_PW
+        datasource = context.data_sources.add_snowflake(
+            password=config.SNOWFLAKE_PW,
+            **connection_args,
+        )
+
+    assert isinstance(datasource, SnowflakeDatasource)
+    batches = list(
+        datasource.query_arrow_record_batches(
+            "SELECT column1::INTEGER AS id FROM VALUES (1), (2), (3)"
+        )
+    )
+
+    assert batches
+    assert all(isinstance(batch, pa.RecordBatch) for batch in batches)
+    assert [value for batch in batches for value in batch.column(0).to_pylist()] == [1, 2, 3]
 
 
 class TestSnowflakeDataTypes:
