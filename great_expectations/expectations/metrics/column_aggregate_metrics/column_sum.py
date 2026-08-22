@@ -10,6 +10,11 @@ from great_expectations.execution_engine import (
     SparkDFExecutionEngine,
     SqlAlchemyExecutionEngine,
 )
+from great_expectations.execution_engine.metric_execution_plan import (
+    AggregateFunction,
+    AggregateMetricExpression,
+    ColumnReference,
+)
 from great_expectations.expectations.metrics.column_aggregate_metric_provider import (
     ColumnAggregateMetricProvider,
     column_aggregate_partial,
@@ -31,8 +36,11 @@ class ColumnSum(ColumnAggregateMetricProvider):
         return sa.func.sum(column)
 
     @column_aggregate_partial(engine=DuckDBExecutionEngine)
-    def _duckdb(cls, column, **kwargs):
-        return f"SUM({column})"
+    def _duckdb(cls, column, _column_name, **kwargs):
+        return AggregateMetricExpression(
+            function=AggregateFunction.SUM,
+            column=ColumnReference(_column_name),
+        )
 
     @column_aggregate_partial(engine=SparkDFExecutionEngine)
     def _spark(cls, column, _table=None, _column_name=None, **kwargs):

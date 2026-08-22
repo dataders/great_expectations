@@ -10,7 +10,11 @@ from great_expectations.execution_engine import (
     SparkDFExecutionEngine,
     SqlAlchemyExecutionEngine,
 )
-from great_expectations.execution_engine.duckdb_sql_utils import sql_literal_list
+from great_expectations.execution_engine.metric_execution_plan import (
+    BooleanPredicate,
+    ColumnReference,
+    InSetPredicate,
+)
 from great_expectations.expectations.metrics.map_metric_provider import (
     ColumnMapMetricProvider,
     column_condition_partial,
@@ -89,10 +93,10 @@ class ColumnValuesInSet(ColumnMapMetricProvider):
         return column.isin(value_set)
 
     @column_condition_partial(engine=DuckDBExecutionEngine)
-    def _duckdb(cls, column, value_set, **kwargs):
+    def _duckdb(cls, column, value_set, _column_name, **kwargs):
         if value_set is None:
             # vacuously true
-            return "TRUE"
+            return BooleanPredicate(True)
         if len(value_set) == 0:
-            return "FALSE"
-        return f"{column} IN {sql_literal_list(value_set)}"
+            return BooleanPredicate(False)
+        return InSetPredicate(ColumnReference(_column_name), tuple(value_set))

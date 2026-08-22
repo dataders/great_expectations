@@ -13,7 +13,10 @@ from great_expectations.execution_engine import (
     SparkDFExecutionEngine,
     SqlAlchemyExecutionEngine,
 )
-from great_expectations.execution_engine.duckdb_sql_utils import sql_literal
+from great_expectations.execution_engine.metric_execution_plan import (
+    ColumnReference,
+    RegexPredicate,
+)
 from great_expectations.expectations.metrics.map_metric_provider import (
     ColumnMapMetricProvider,
     column_condition_partial,
@@ -56,8 +59,8 @@ class ColumnValuesNotMatchRegex(ColumnMapMetricProvider):
         return ~column.rlike(regex)
 
     @column_condition_partial(engine=DuckDBExecutionEngine)
-    def _duckdb(cls, column, regex, **kwargs):
-        return f"NOT regexp_matches({column}, {sql_literal(regex)})"
+    def _duckdb(cls, column, regex, _column_name, **kwargs):
+        return RegexPredicate(ColumnReference(_column_name), regex, negated=True)
 
 
 class ColumnValuesNotMatchRegexCount(MetricProvider):

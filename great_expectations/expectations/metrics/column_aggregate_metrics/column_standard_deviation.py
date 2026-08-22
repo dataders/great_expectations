@@ -16,6 +16,11 @@ from great_expectations.execution_engine import (
     SparkDFExecutionEngine,
     SqlAlchemyExecutionEngine,
 )
+from great_expectations.execution_engine.metric_execution_plan import (
+    AggregateFunction,
+    AggregateMetricExpression,
+    ColumnReference,
+)
 from great_expectations.execution_engine.sqlalchemy_dialect import GXSqlDialect
 from great_expectations.expectations.metrics.column_aggregate_metric_provider import (
     ColumnAggregateMetricProvider,
@@ -60,9 +65,12 @@ class ColumnStandardDeviation(ColumnAggregateMetricProvider):
         return F.stddev_samp(column)
 
     @column_aggregate_partial(engine=DuckDBExecutionEngine)
-    def _duckdb(cls, column, **kwargs):
+    def _duckdb(cls, column, _column_name, **kwargs):
         """DuckDB Standard Deviation implementation"""
-        return f"STDDEV_SAMP({column})"
+        return AggregateMetricExpression(
+            function=AggregateFunction.STANDARD_DEVIATION_SAMPLE,
+            column=ColumnReference(_column_name),
+        )
 
     @classmethod
     @override

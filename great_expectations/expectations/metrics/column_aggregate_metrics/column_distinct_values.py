@@ -26,6 +26,11 @@ from great_expectations.execution_engine import (
     SqlAlchemyExecutionEngine,
 )
 from great_expectations.execution_engine.duckdb_sql_utils import quote_ident
+from great_expectations.execution_engine.metric_execution_plan import (
+    AggregateFunction,
+    AggregateMetricExpression,
+    ColumnReference,
+)
 from great_expectations.expectations.metrics.column_aggregate_metric_provider import (
     ColumnAggregateMetricProvider,
     column_aggregate_partial,
@@ -258,14 +263,19 @@ class ColumnDistinctValuesCount(ColumnAggregateMetricProvider):
     def _duckdb(
         cls,
         column: str,
+        _column_name: str,
         **kwargs,
-    ) -> str:
+    ) -> AggregateMetricExpression:
         """
         Past implementations of column.distinct_values.count depended on column.value_counts and column.distinct_values.
         This was causing performance issues due to the complex query used in column.value_counts and subsequent
         in-memory operations.
         """  # noqa: E501 # FIXME CoP
-        return f"COUNT(DISTINCT {column})"
+        return AggregateMetricExpression(
+            function=AggregateFunction.COUNT,
+            column=ColumnReference(_column_name),
+            distinct=True,
+        )
 
 
 class ColumnDistinctValuesCountUnderThreshold(ColumnAggregateMetricProvider):

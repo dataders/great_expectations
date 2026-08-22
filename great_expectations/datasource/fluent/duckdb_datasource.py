@@ -156,8 +156,9 @@ class DataFrameAsset(_DuckDBDataAsset):
     """A DuckDB DataAsset backed by data already in memory.
 
     Accepts a pandas.DataFrame, pyarrow.Table, pyarrow.RecordBatch, polars.DataFrame,
-    or duckdb.DuckDBPyRelation. Everything but pandas.DataFrame is handed to DuckDB
-    zero-copy, via its Arrow interop.
+    or duckdb.DuckDBPyRelation. Arrow Tables and RecordBatches retain their buffers;
+    Polars and DuckDB relations also use DuckDB's native interop without a pandas
+    round-trip.
     """
 
     type: Literal["dataframe"] = "dataframe"
@@ -381,9 +382,10 @@ class DuckDBDatasource(Datasource):
     ) -> DataFrameAsset:
         """Adds a DataFrame asset to this datasource, for validating data already in memory.
 
-        DuckDB scans a pyarrow.Table, pyarrow.RecordBatch, polars.DataFrame, or
-        duckdb.DuckDBPyRelation passed to this asset's batch directly, with no pandas
-        round-trip. A pandas.DataFrame is also accepted, for parity with other datasources.
+        DuckDB scans a pyarrow.Table or pyarrow.RecordBatch while retaining its Arrow
+        buffers. Polars DataFrames and DuckDB relations also use native DuckDB interop
+        without a pandas round-trip. A pandas.DataFrame is accepted for parity with
+        other datasources.
 
         Args:
             name: The name of this asset.

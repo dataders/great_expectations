@@ -9,6 +9,11 @@ from great_expectations.execution_engine import (
     SparkDFExecutionEngine,
     SqlAlchemyExecutionEngine,
 )
+from great_expectations.execution_engine.metric_execution_plan import (
+    AggregateFunction,
+    AggregateMetricExpression,
+    ColumnReference,
+)
 from great_expectations.expectations.metrics.column_aggregate_metric_provider import (
     ColumnAggregateMetricProvider,
     column_aggregate_partial,
@@ -51,6 +56,9 @@ class ColumnMean(ColumnAggregateMetricProvider):
         return F.mean(column)
 
     @column_aggregate_partial(engine=DuckDBExecutionEngine)
-    def _duckdb(cls, column, **kwargs):
+    def _duckdb(cls, column, _column_name, **kwargs):
         """DuckDB Mean Implementation"""
-        return f"AVG(1.0 * {column})"
+        return AggregateMetricExpression(
+            function=AggregateFunction.MEAN,
+            column=ColumnReference(_column_name),
+        )

@@ -19,12 +19,17 @@ from great_expectations.core.batch_spec import (
 )
 from great_expectations.core.id_dict import IDDict
 from great_expectations.execution_engine.duckdb_batch_data import DuckDBBatchData
+from great_expectations.execution_engine.duckdb_metric_compiler import DuckDBMetricCompiler
 from great_expectations.execution_engine.duckdb_sql_utils import (
     quote_ident,
     sql_literal,
     sql_literal_list,
 )
 from great_expectations.execution_engine.execution_engine import ExecutionEngine
+from great_expectations.execution_engine.metric_execution_plan import (
+    MetricExecutionPlan,
+    MetricExpression,
+)
 from great_expectations.expectations.row_conditions import (
     AndCondition,
     ComparisonCondition,
@@ -271,6 +276,57 @@ class DuckDBExecutionEngine(ExecutionEngine):
         self,
         metric_fn_bundle,
     ) -> dict[MetricConfigurationID, MetricValue]:
+        typed_computations = []
+        legacy_computations = []
+        for computation in metric_fn_bundle:
+            if isinstance(computation.metric_fn, MetricExpression):
+                typed_computations.append(computation)
+            else:
+                legacy_computations.append(computation)
+
+        resolved_metrics: dict[MetricConfigurationID, MetricValue] = {}
+        if typed_computations:
+            plan = MetricExecutionPlan.from_computations(typed_computations)
+            resolved_metrics.update(self._resolve_metric_execution_plan(plan))
+        if legacy_computations:
+            resolved_metrics.update(self._resolve_legacy_metric_bundle(legacy_computations))
+        return resolved_metrics
+
+    def _resolve_metric_execution_plan(
+        self,
+        plan: MetricExecutionPlan,
+    ) -> dict[MetricConfigurationID, MetricValue]:
+        compiler = DuckDBMetricCompiler()
+        resolved_metrics: dict[MetricConfigurationID, MetricValue] = {}
+
+        for query in plan.queries:
+            relation = self.get_domain_records(domain_kwargs=query.domain.kwargs)
+            aggregate_sql = ", ".join(
+                f"({compiler.compile(metric.expression)}) AS {metric.alias}"
+                for metric in query.metrics
+            )
+            try:
+                row = relation.aggregate(aggregate_sql).fetchone()
+            except Exception as e:
+                raise gx_exceptions.ExecutionEngineError(  # FIXME CoP
+                    message=f"Error while executing typed DuckDB metric plan: {e!s}"
+                ) from e
+
+            if row is None:
+                raise gx_exceptions.ExecutionEngineError(  # FIXME CoP
+                    message="Typed DuckDB metric plan unexpectedly returned no rows."
+                )
+
+            for idx, metric in enumerate(query.metrics):
+                resolved_metrics[metric.metric_id] = convert_to_json_serializable(data=row[idx])
+
+        return resolved_metrics
+
+    def _resolve_legacy_metric_bundle(
+        self,
+        metric_fn_bundle,
+    ) -> dict[MetricConfigurationID, MetricValue]:
+        """Resolve raw SQL metric fragments while providers migrate to typed expressions."""
         resolved_metrics: dict[MetricConfigurationID, MetricValue] = {}
 
         domain_groups: dict[Any, dict] = {}

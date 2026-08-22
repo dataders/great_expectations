@@ -13,6 +13,10 @@ from great_expectations.execution_engine import (
     SparkDFExecutionEngine,
     SqlAlchemyExecutionEngine,
 )
+from great_expectations.execution_engine.metric_execution_plan import (
+    ColumnReference,
+    NullPredicate,
+)
 from great_expectations.expectations.metrics.map_metric_provider import (
     ColumnMapMetricProvider,
     column_condition_partial,
@@ -46,8 +50,8 @@ class ColumnValuesNull(ColumnMapMetricProvider):
         return column.isNull()
 
     @column_condition_partial(engine=DuckDBExecutionEngine)
-    def _duckdb(cls, column, **kwargs):
-        return f"{column} IS NULL"
+    def _duckdb(cls, column, _column_name, **kwargs):
+        return NullPredicate(ColumnReference(_column_name), is_null=True)
 
 
 class ColumnValuesNullCount(MetricProvider):

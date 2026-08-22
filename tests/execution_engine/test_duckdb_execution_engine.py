@@ -119,6 +119,12 @@ def sample_dict() -> dict:
 EXPECTED_ROWS = [(1, "x"), (2, "y"), (3, None), (4, "z"), (10, "w")]
 
 
+def _make_polars_dataframe(data: dict):
+    if not pl:
+        pytest.skip("polars is not installed")
+    return pl.DataFrame(data)
+
+
 class TestZeroCopyIngest:
     """A batch created from an in-memory pyarrow.Table, pyarrow.RecordBatch,
     polars.DataFrame, or duckdb.DuckDBPyRelation should scan the caller's data directly
@@ -140,7 +146,7 @@ class TestZeroCopyIngest:
 
     def test_load_batch_data_from_polars_dataframe(self, sample_dict):
         engine = DuckDBExecutionEngine()
-        engine.load_batch_data("batch1", pl.DataFrame(sample_dict))
+        engine.load_batch_data("batch1", _make_polars_dataframe(sample_dict))
         batch_data = engine.batch_manager.active_batch_data
         assert isinstance(batch_data, DuckDBBatchData)
         assert batch_data.relation.fetchall() == EXPECTED_ROWS
@@ -166,7 +172,7 @@ class TestZeroCopyIngest:
     def test_get_batch_data_and_markers_from_polars_dataframe(self, sample_dict):
         engine = DuckDBExecutionEngine()
         batch_data, _markers = engine.get_batch_data_and_markers(
-            RuntimeDataBatchSpec(batch_data=pl.DataFrame(sample_dict))
+            RuntimeDataBatchSpec(batch_data=_make_polars_dataframe(sample_dict))
         )
         assert batch_data.relation.fetchall() == EXPECTED_ROWS
 
@@ -188,11 +194,12 @@ class TestZeroCopyIngest:
         assert engine.batch_manager.active_batch_data.relation.fetchall() == EXPECTED_ROWS
 
     def test_polars_ingest_never_touches_pandas(self, sample_dict, mocker):
+        dataframe = _make_polars_dataframe(sample_dict)
         from_df_spy = mocker.patch.object(duckdb.DuckDBPyConnection, "from_df")
         to_pandas_spy = mocker.spy(pl.DataFrame, "to_pandas")
 
         engine = DuckDBExecutionEngine()
-        engine.load_batch_data("batch1", pl.DataFrame(sample_dict))
+        engine.load_batch_data("batch1", dataframe)
 
         from_df_spy.assert_not_called()
         to_pandas_spy.assert_not_called()

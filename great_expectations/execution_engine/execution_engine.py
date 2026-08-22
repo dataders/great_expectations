@@ -52,6 +52,7 @@ if TYPE_CHECKING:
         BatchMarkers,
         BatchSpec,
     )
+    from great_expectations.execution_engine.metric_execution_plan import MetricExpression
     from great_expectations.expectations.metrics.metric_provider import MetricProvider
     from great_expectations.validator.metric_configuration import (
         MetricConfiguration,
@@ -88,7 +89,7 @@ class MetricComputationConfiguration(DictDot):
     """  # noqa: E501 # FIXME CoP
 
     metric_configuration: MetricConfiguration
-    metric_fn: sa.func | F  # type: ignore[valid-type] # FIXME CoP
+    metric_fn: sa.func | F | MetricExpression  # type: ignore[valid-type] # FIXME CoP
     metric_provider_kwargs: dict
     compute_domain_kwargs: Optional[dict] = None
     accessor_domain_kwargs: Optional[dict] = None

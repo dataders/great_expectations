@@ -3,13 +3,24 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Dict
 
 from great_expectations.constants import MAX_RESULT_RECORDS
+from great_expectations.execution_engine.duckdb_metric_compiler import DuckDBMetricCompiler
 from great_expectations.execution_engine.duckdb_sql_utils import quote_ident
+from great_expectations.execution_engine.metric_execution_plan import (
+    ConditionalCountMetricExpression,
+    PredicateExpression,
+)
 from great_expectations.expectations.metrics.util import (
     get_dbms_compatible_metric_domain_kwargs,
 )
 
 if TYPE_CHECKING:
     from great_expectations.execution_engine import DuckDBExecutionEngine
+
+
+def _compile_unexpected_condition(condition: str | PredicateExpression) -> str:
+    if isinstance(condition, PredicateExpression):
+        return DuckDBMetricCompiler().compile_predicate(condition)
+    return condition
 
 
 def _duckdb_map_condition_unexpected_count_aggregate_fn(
@@ -19,16 +30,16 @@ def _duckdb_map_condition_unexpected_count_aggregate_fn(
     metric_value_kwargs: dict,
     metrics: Dict[str, Any],
     **kwargs,
-) -> tuple[str, dict, dict]:
+) -> tuple[str | ConditionalCountMetricExpression, dict, dict]:
     """Returns unexpected count for MapExpectations, as a bundleable SQL aggregate expression."""
     unexpected_condition, compute_domain_kwargs, accessor_domain_kwargs = metrics[
         "unexpected_condition"
     ]
-    return (
-        f"SUM(CASE WHEN {unexpected_condition} THEN 1 ELSE 0 END)",
-        compute_domain_kwargs,
-        accessor_domain_kwargs,
-    )
+    if isinstance(unexpected_condition, PredicateExpression):
+        aggregate = ConditionalCountMetricExpression(unexpected_condition)
+    else:
+        aggregate = f"SUM(CASE WHEN {unexpected_condition} THEN 1 ELSE 0 END)"
+    return aggregate, compute_domain_kwargs, accessor_domain_kwargs
 
 
 def _duckdb_map_condition_filtered_row_count(
@@ -72,6 +83,7 @@ def _duckdb_map_condition_index(  # noqa: C901 # FIXME CoP
     unexpected_condition, compute_domain_kwargs, accessor_domain_kwargs = metrics[
         "unexpected_condition"
     ]
+    unexpected_condition_sql = _compile_unexpected_condition(unexpected_condition)
 
     result_format = metric_value_kwargs["result_format"]
     if "unexpected_index_column_names" not in result_format:
@@ -108,7 +120,7 @@ def _duckdb_map_condition_index(  # noqa: C901 # FIXME CoP
     relation = execution_engine.get_domain_records(domain_kwargs=domain_kwargs)
     project_expr = ", ".join(quote_ident(c) for c in select_column_names)
     filtered = (
-        relation.filter(unexpected_condition)
+        relation.filter(unexpected_condition_sql)
         .project(project_expr)
         .limit(result_format["partial_unexpected_count"])
     )
@@ -138,6 +150,7 @@ def _duckdb_map_condition_query(
     unexpected_condition, compute_domain_kwargs, accessor_domain_kwargs = metrics[
         "unexpected_condition"
     ]
+    unexpected_condition_sql = _compile_unexpected_condition(unexpected_condition)
 
     result_format = metric_value_kwargs["result_format"]
     if result_format.get("return_unexpected_index_query") is False:
@@ -145,7 +158,7 @@ def _duckdb_map_condition_query(
 
     domain_kwargs = dict(**compute_domain_kwargs, **accessor_domain_kwargs)
     relation = execution_engine.get_domain_records(domain_kwargs=domain_kwargs)
-    return relation.filter(unexpected_condition).sql_query()
+    return relation.filter(unexpected_condition_sql).sql_query()
 
 
 def _duckdb_column_map_condition_values(
@@ -162,6 +175,7 @@ def _duckdb_column_map_condition_values(
     unexpected_condition, compute_domain_kwargs, accessor_domain_kwargs = metrics[
         "unexpected_condition"
     ]
+    unexpected_condition_sql = _compile_unexpected_condition(unexpected_condition)
 
     if "column" not in accessor_domain_kwargs:
         raise ValueError(  # noqa: TRY003 # FIXME CoP
@@ -176,7 +190,7 @@ def _duckdb_column_map_condition_values(
     column_name: str = accessor_domain_kwargs["column"]
 
     relation = execution_engine.get_domain_records(domain_kwargs=compute_domain_kwargs)
-    filtered = relation.filter(unexpected_condition)
+    filtered = relation.filter(unexpected_condition_sql)
 
     result_format = metric_value_kwargs["result_format"]
     if result_format["result_format"] != "COMPLETE":
@@ -200,6 +214,7 @@ def _duckdb_multicolumn_map_condition_values(
     unexpected_condition, compute_domain_kwargs, accessor_domain_kwargs = metrics[
         "unexpected_condition"
     ]
+    unexpected_condition_sql = _compile_unexpected_condition(unexpected_condition)
 
     accessor_domain_kwargs = get_dbms_compatible_metric_domain_kwargs(
         metric_domain_kwargs=accessor_domain_kwargs,
@@ -217,7 +232,7 @@ def _duckdb_multicolumn_map_condition_values(
     # filtering for MULTICOLUMN domains.
     domain_kwargs = dict(**compute_domain_kwargs, **accessor_domain_kwargs)
     relation = execution_engine.get_domain_records(domain_kwargs=domain_kwargs)
-    filtered = relation.filter(unexpected_condition)
+    filtered = relation.filter(unexpected_condition_sql)
 
     result_format = metric_value_kwargs["result_format"]
     if result_format["result_format"] != "COMPLETE":
@@ -244,6 +259,7 @@ def _duckdb_column_pair_map_condition_values(
     unexpected_condition, compute_domain_kwargs, accessor_domain_kwargs = metrics[
         "unexpected_condition"
     ]
+    unexpected_condition_sql = _compile_unexpected_condition(unexpected_condition)
 
     accessor_domain_kwargs = get_dbms_compatible_metric_domain_kwargs(
         metric_domain_kwargs=accessor_domain_kwargs,
@@ -260,7 +276,7 @@ def _duckdb_column_pair_map_condition_values(
 
     domain_kwargs = dict(**compute_domain_kwargs, **accessor_domain_kwargs)
     relation = execution_engine.get_domain_records(domain_kwargs=domain_kwargs)
-    filtered = relation.filter(unexpected_condition)
+    filtered = relation.filter(unexpected_condition_sql)
 
     result_format = metric_value_kwargs["result_format"]
     if result_format["result_format"] != "COMPLETE":
@@ -285,6 +301,7 @@ def _duckdb_column_map_condition_value_counts(
     unexpected_condition, compute_domain_kwargs, accessor_domain_kwargs = metrics[
         "unexpected_condition"
     ]
+    unexpected_condition_sql = _compile_unexpected_condition(unexpected_condition)
 
     if "column" not in accessor_domain_kwargs:
         raise ValueError(  # noqa: TRY003 # FIXME CoP
@@ -300,6 +317,6 @@ def _duckdb_column_map_condition_value_counts(
     col = quote_ident(column_name)
 
     relation = execution_engine.get_domain_records(domain_kwargs=compute_domain_kwargs)
-    filtered = relation.filter(unexpected_condition)
+    filtered = relation.filter(unexpected_condition_sql)
 
     return filtered.aggregate(f"{col}, COUNT(*) AS unexpected_count", group_expr=col).fetchall()

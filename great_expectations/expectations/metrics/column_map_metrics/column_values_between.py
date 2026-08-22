@@ -16,7 +16,12 @@ from great_expectations.execution_engine import (
     SparkDFExecutionEngine,
     SqlAlchemyExecutionEngine,
 )
-from great_expectations.execution_engine.duckdb_sql_utils import sql_literal
+from great_expectations.execution_engine.metric_execution_plan import (
+    AndPredicate,
+    ColumnReference,
+    ComparisonOperator,
+    ComparisonPredicate,
+)
 from great_expectations.expectations.metrics.map_metric_provider import (
     ColumnMapMetricProvider,
     column_condition_partial,
@@ -339,20 +344,40 @@ class ColumnValuesBetween(ColumnMapMetricProvider):
             raise ValueError("min_value and max_value cannot both be None")  # noqa: TRY003 # FIXME CoP
 
         metrics = kwargs.get("_metrics", {})
-        column_type = _column_type_from_metrics(metrics, kwargs.get("_column_name"))
+        column_name = kwargs.get("_column_name")
+        column_type = _column_type_from_metrics(metrics, column_name)
         _raise_if_invalid_column_type(column_type)
+        column_reference = ColumnReference(column_name)
 
         if min_value is None:
-            op = "<" if strict_max else "<="
-            return f"{column} {op} {sql_literal(max_value)}"
+            operator = (
+                ComparisonOperator.LESS_THAN
+                if strict_max
+                else ComparisonOperator.LESS_THAN_OR_EQUAL
+            )
+            return ComparisonPredicate(column_reference, operator, max_value)
 
         if max_value is None:
-            op = ">" if strict_min else ">="
-            return f"{column} {op} {sql_literal(min_value)}"
+            operator = (
+                ComparisonOperator.GREATER_THAN
+                if strict_min
+                else ComparisonOperator.GREATER_THAN_OR_EQUAL
+            )
+            return ComparisonPredicate(column_reference, operator, min_value)
 
-        min_op = ">" if strict_min else ">="
-        max_op = "<" if strict_max else "<="
-        return (
-            f"({column} {min_op} {sql_literal(min_value)}) "
-            f"AND ({column} {max_op} {sql_literal(max_value)})"
+        min_operator = (
+            ComparisonOperator.GREATER_THAN
+            if strict_min
+            else ComparisonOperator.GREATER_THAN_OR_EQUAL
+        )
+        max_operator = (
+            ComparisonOperator.LESS_THAN
+            if strict_max
+            else ComparisonOperator.LESS_THAN_OR_EQUAL
+        )
+        return AndPredicate(
+            (
+                ComparisonPredicate(column_reference, min_operator, min_value),
+                ComparisonPredicate(column_reference, max_operator, max_value),
+            )
         )

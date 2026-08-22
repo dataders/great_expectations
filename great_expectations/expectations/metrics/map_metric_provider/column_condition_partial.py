@@ -29,6 +29,13 @@ from great_expectations.execution_engine import (
     SqlAlchemyExecutionEngine,
 )
 from great_expectations.execution_engine.duckdb_sql_utils import quote_ident
+from great_expectations.execution_engine.metric_execution_plan import (
+    AndPredicate,
+    ColumnReference,
+    NotPredicate,
+    NullPredicate,
+    PredicateExpression,
+)
 from great_expectations.expectations.metrics.metric_provider import (
     metric_partial,
 )
@@ -87,7 +94,7 @@ def column_condition_partial(  # noqa: C901, PLR0912, PLR0915 # FIXME CoP
                 **kwargs,
             )
             @wraps(metric_fn)
-            def inner_func(  # noqa: PLR0913 # FIXME CoP
+            def inner_func(  # noqa: PLR0913, PLR0917 # FIXME CoP
                 cls,
                 execution_engine: PandasExecutionEngine,
                 metric_domain_kwargs: dict,
@@ -156,7 +163,7 @@ def column_condition_partial(  # noqa: C901, PLR0912, PLR0915 # FIXME CoP
                 **kwargs,
             )
             @wraps(metric_fn)
-            def inner_func(  # noqa: PLR0913 # FIXME CoP
+            def inner_func(  # noqa: PLR0913, PLR0917 # FIXME CoP
                 cls,
                 execution_engine: SqlAlchemyExecutionEngine,
                 metric_domain_kwargs: dict,
@@ -243,7 +250,7 @@ def column_condition_partial(  # noqa: C901, PLR0912, PLR0915 # FIXME CoP
                 **kwargs,
             )
             @wraps(metric_fn)
-            def inner_func(  # noqa: PLR0913 # FIXME CoP
+            def inner_func(  # noqa: PLR0913, PLR0917 # FIXME CoP
                 cls,
                 execution_engine: SparkDFExecutionEngine,
                 metric_domain_kwargs: dict,
@@ -322,7 +329,7 @@ def column_condition_partial(  # noqa: C901, PLR0912, PLR0915 # FIXME CoP
                 **kwargs,
             )
             @wraps(metric_fn)
-            def inner_func(  # noqa: PLR0913 # FIXME CoP
+            def inner_func(  # noqa: PLR0913, PLR0917 # FIXME CoP
                 cls,
                 execution_engine: DuckDBExecutionEngine,
                 metric_domain_kwargs: dict,
@@ -346,7 +353,7 @@ def column_condition_partial(  # noqa: C901, PLR0912, PLR0915 # FIXME CoP
                 column_name: str = accessor_domain_kwargs["column"]
                 quoted_column = quote_ident(column_name)
 
-                expected_condition_sql = metric_fn(
+                expected_condition = metric_fn(
                     cls,
                     quoted_column,
                     **metric_value_kwargs,
@@ -357,15 +364,26 @@ def column_condition_partial(  # noqa: C901, PLR0912, PLR0915 # FIXME CoP
                 filter_column_isnull = kwargs.get(
                     "filter_column_isnull", getattr(cls, "filter_column_isnull", True)
                 )
-                if filter_column_isnull:
-                    unexpected_condition_sql = (
-                        f"({quoted_column} IS NOT NULL) AND (NOT ({expected_condition_sql}))"
+                if isinstance(expected_condition, PredicateExpression):
+                    negated_expected = NotPredicate(expected_condition)
+                    if filter_column_isnull:
+                        unexpected_condition = AndPredicate(
+                            (
+                                NullPredicate(ColumnReference(column_name), is_null=False),
+                                negated_expected,
+                            )
+                        )
+                    else:
+                        unexpected_condition = negated_expected
+                elif filter_column_isnull:
+                    unexpected_condition = (
+                        f"({quoted_column} IS NOT NULL) AND (NOT ({expected_condition}))"
                     )
                 else:
-                    unexpected_condition_sql = f"NOT ({expected_condition_sql})"
+                    unexpected_condition = f"NOT ({expected_condition})"
 
                 return (
-                    unexpected_condition_sql,
+                    unexpected_condition,
                     compute_domain_kwargs,
                     accessor_domain_kwargs,
                 )

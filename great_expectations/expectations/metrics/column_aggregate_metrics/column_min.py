@@ -8,6 +8,11 @@ from great_expectations.execution_engine import (
     SparkDFExecutionEngine,
     SqlAlchemyExecutionEngine,
 )
+from great_expectations.execution_engine.metric_execution_plan import (
+    AggregateFunction,
+    AggregateMetricExpression,
+    ColumnReference,
+)
 from great_expectations.expectations.metrics.column_aggregate_metric_provider import (
     ColumnAggregateMetricProvider,
     column_aggregate_partial,
@@ -32,5 +37,8 @@ class ColumnMin(ColumnAggregateMetricProvider):
         return F.min(column)
 
     @column_aggregate_partial(engine=DuckDBExecutionEngine)
-    def _duckdb(cls, column, **kwargs):
-        return f"MIN({column})"
+    def _duckdb(cls, column, _column_name, **kwargs):
+        return AggregateMetricExpression(
+            function=AggregateFunction.MIN,
+            column=ColumnReference(_column_name),
+        )

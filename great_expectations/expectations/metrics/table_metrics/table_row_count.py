@@ -12,6 +12,10 @@ from great_expectations.execution_engine import (
     SparkDFExecutionEngine,
     SqlAlchemyExecutionEngine,
 )
+from great_expectations.execution_engine.metric_execution_plan import (
+    AggregateFunction,
+    AggregateMetricExpression,
+)
 from great_expectations.expectations.metrics.metric_provider import (
     metric_partial,
     metric_value,
@@ -81,4 +85,8 @@ class TableRowCount(TableMetricProvider):
         metrics: Dict[str, Any],
         runtime_configuration: dict,
     ):
-        return "COUNT(*)", metric_domain_kwargs, {}
+        return (
+            AggregateMetricExpression(function=AggregateFunction.COUNT),
+            metric_domain_kwargs,
+            {},
+        )
