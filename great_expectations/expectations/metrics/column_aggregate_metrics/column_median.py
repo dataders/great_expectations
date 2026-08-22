@@ -13,9 +13,14 @@ from great_expectations.execution_engine import (
     SparkDFExecutionEngine,
     SqlAlchemyExecutionEngine,
 )
-from great_expectations.execution_engine.duckdb_sql_utils import quote_ident
+from great_expectations.execution_engine.metric_execution_plan import (
+    AggregateFunction,
+    AggregateMetricExpression,
+    ColumnReference,
+)
 from great_expectations.expectations.metrics.column_aggregate_metric_provider import (
     ColumnAggregateMetricProvider,
+    column_aggregate_partial,
     column_aggregate_value,
 )
 from great_expectations.expectations.metrics.metric_provider import metric_value
@@ -122,25 +127,12 @@ class ColumnMedian(ColumnAggregateMetricProvider):
         result = df.approxQuantile(column, [0.5, 0.5 + (1 / (2 + (2 * table_row_count)))], 0)
         return np.mean(result)
 
-    @metric_value(engine=DuckDBExecutionEngine)
-    def _duckdb(
-        cls,
-        execution_engine: DuckDBExecutionEngine,
-        metric_domain_kwargs: dict,
-        metric_value_kwargs: dict,
-        metrics: Dict[str, Any],
-        runtime_configuration: dict,
-    ):
-        """DuckDB Median Implementation"""
-        (
-            relation,
-            _compute_domain_kwargs,
-            accessor_domain_kwargs,
-        ) = execution_engine.get_compute_domain(metric_domain_kwargs, MetricDomainTypes.COLUMN)
-        column_name = accessor_domain_kwargs["column"]
-        col = quote_ident(column_name)
-        row = relation.aggregate(f"MEDIAN({col})").fetchone()
-        return row[0] if row else None
+    @column_aggregate_partial(engine=DuckDBExecutionEngine)
+    def _duckdb(cls, column, _column_name, **kwargs):
+        return AggregateMetricExpression(
+            function=AggregateFunction.MEDIAN,
+            column=ColumnReference(_column_name),
+        )
 
     @classmethod
     @override

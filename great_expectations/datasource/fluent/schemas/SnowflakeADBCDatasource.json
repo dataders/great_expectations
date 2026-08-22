@@ -1,0 +1,943 @@
+{
+    "title": "SnowflakeADBCDatasource",
+    "description": "--Public API--Extract Snowflake Arrow batches through ADBC and validate them with DuckDB.",
+    "type": "object",
+    "properties": {
+        "type": {
+            "title": "Type",
+            "default": "snowflake_adbc",
+            "enum": [
+                "snowflake_adbc"
+            ],
+            "type": "string"
+        },
+        "name": {
+            "title": "Name",
+            "type": "string"
+        },
+        "id": {
+            "title": "Id",
+            "description": "Datasource id",
+            "type": "string",
+            "format": "uuid"
+        },
+        "assets": {
+            "title": "Assets",
+            "default": [],
+            "type": "array",
+            "items": {
+                "anyOf": [
+                    {
+                        "$ref": "#/definitions/SnowflakeADBCTableAsset"
+                    },
+                    {
+                        "$ref": "#/definitions/SnowflakeADBCQueryAsset"
+                    }
+                ]
+            }
+        },
+        "account": {
+            "title": "Account",
+            "anyOf": [
+                {
+                    "type": "string",
+                    "writeOnly": true,
+                    "format": "password",
+                    "description": "Contains config templates to be substituted at runtime. Runtime values will never be serialized.",
+                    "pattern": ".*(?<!\\\\)\\$\\{(.*?)\\}|(?<!\\\\)\\$([_a-zA-Z][_a-zA-Z0-9]*).*",
+                    "examples": [
+                        "hello_${NAME}",
+                        "${MY_CFG_VAR}"
+                    ]
+                },
+                {
+                    "type": "string"
+                }
+            ]
+        },
+        "user": {
+            "title": "User",
+            "anyOf": [
+                {
+                    "type": "string",
+                    "writeOnly": true,
+                    "format": "password",
+                    "description": "Contains config templates to be substituted at runtime. Runtime values will never be serialized.",
+                    "pattern": ".*(?<!\\\\)\\$\\{(.*?)\\}|(?<!\\\\)\\$([_a-zA-Z][_a-zA-Z0-9]*).*",
+                    "examples": [
+                        "hello_${NAME}",
+                        "${MY_CFG_VAR}"
+                    ]
+                },
+                {
+                    "type": "string"
+                }
+            ]
+        },
+        "database": {
+            "title": "Database",
+            "anyOf": [
+                {
+                    "type": "string",
+                    "writeOnly": true,
+                    "format": "password",
+                    "description": "Contains config templates to be substituted at runtime. Runtime values will never be serialized.",
+                    "pattern": ".*(?<!\\\\)\\$\\{(.*?)\\}|(?<!\\\\)\\$([_a-zA-Z][_a-zA-Z0-9]*).*",
+                    "examples": [
+                        "hello_${NAME}",
+                        "${MY_CFG_VAR}"
+                    ]
+                },
+                {
+                    "type": "string"
+                }
+            ]
+        },
+        "schema": {
+            "title": "Schema",
+            "anyOf": [
+                {
+                    "type": "string",
+                    "writeOnly": true,
+                    "format": "password",
+                    "description": "Contains config templates to be substituted at runtime. Runtime values will never be serialized.",
+                    "pattern": ".*(?<!\\\\)\\$\\{(.*?)\\}|(?<!\\\\)\\$([_a-zA-Z][_a-zA-Z0-9]*).*",
+                    "examples": [
+                        "hello_${NAME}",
+                        "${MY_CFG_VAR}"
+                    ]
+                },
+                {
+                    "type": "string"
+                }
+            ]
+        },
+        "warehouse": {
+            "title": "Warehouse",
+            "anyOf": [
+                {
+                    "type": "string",
+                    "writeOnly": true,
+                    "format": "password",
+                    "description": "Contains config templates to be substituted at runtime. Runtime values will never be serialized.",
+                    "pattern": ".*(?<!\\\\)\\$\\{(.*?)\\}|(?<!\\\\)\\$([_a-zA-Z][_a-zA-Z0-9]*).*",
+                    "examples": [
+                        "hello_${NAME}",
+                        "${MY_CFG_VAR}"
+                    ]
+                },
+                {
+                    "type": "string"
+                }
+            ]
+        },
+        "role": {
+            "title": "Role",
+            "anyOf": [
+                {
+                    "type": "string",
+                    "writeOnly": true,
+                    "format": "password",
+                    "description": "Contains config templates to be substituted at runtime. Runtime values will never be serialized.",
+                    "pattern": ".*(?<!\\\\)\\$\\{(.*?)\\}|(?<!\\\\)\\$([_a-zA-Z][_a-zA-Z0-9]*).*",
+                    "examples": [
+                        "hello_${NAME}",
+                        "${MY_CFG_VAR}"
+                    ]
+                },
+                {
+                    "type": "string"
+                }
+            ]
+        },
+        "auth_type": {
+            "title": "Auth Type",
+            "default": "key_pair",
+            "enum": [
+                "external_browser",
+                "key_pair",
+                "password"
+            ],
+            "type": "string"
+        },
+        "password": {
+            "title": "Password",
+            "anyOf": [
+                {
+                    "type": "string",
+                    "writeOnly": true,
+                    "format": "password",
+                    "description": "Contains config templates to be substituted at runtime. Runtime values will never be serialized.",
+                    "pattern": ".*(?<!\\\\)\\$\\{(.*?)\\}|(?<!\\\\)\\$([_a-zA-Z][_a-zA-Z0-9]*).*",
+                    "examples": [
+                        "hello_${NAME}",
+                        "${MY_CFG_VAR}"
+                    ]
+                },
+                {
+                    "type": "string"
+                }
+            ]
+        },
+        "private_key": {
+            "title": "Private Key",
+            "anyOf": [
+                {
+                    "type": "string",
+                    "writeOnly": true,
+                    "format": "password",
+                    "description": "Contains config templates to be substituted at runtime. Runtime values will never be serialized.",
+                    "pattern": ".*(?<!\\\\)\\$\\{(.*?)\\}|(?<!\\\\)\\$([_a-zA-Z][_a-zA-Z0-9]*).*",
+                    "examples": [
+                        "hello_${NAME}",
+                        "${MY_CFG_VAR}"
+                    ]
+                },
+                {
+                    "type": "string"
+                }
+            ]
+        },
+        "private_key_path": {
+            "title": "Private Key Path",
+            "anyOf": [
+                {
+                    "type": "string",
+                    "writeOnly": true,
+                    "format": "password",
+                    "description": "Contains config templates to be substituted at runtime. Runtime values will never be serialized.",
+                    "pattern": ".*(?<!\\\\)\\$\\{(.*?)\\}|(?<!\\\\)\\$([_a-zA-Z][_a-zA-Z0-9]*).*",
+                    "examples": [
+                        "hello_${NAME}",
+                        "${MY_CFG_VAR}"
+                    ]
+                },
+                {
+                    "type": "string"
+                }
+            ]
+        },
+        "private_key_passphrase": {
+            "title": "Private Key Passphrase",
+            "anyOf": [
+                {
+                    "type": "string",
+                    "writeOnly": true,
+                    "format": "password",
+                    "description": "Contains config templates to be substituted at runtime. Runtime values will never be serialized.",
+                    "pattern": ".*(?<!\\\\)\\$\\{(.*?)\\}|(?<!\\\\)\\$([_a-zA-Z][_a-zA-Z0-9]*).*",
+                    "examples": [
+                        "hello_${NAME}",
+                        "${MY_CFG_VAR}"
+                    ]
+                },
+                {
+                    "type": "string"
+                }
+            ]
+        },
+        "adbc_driver": {
+            "title": "Adbc Driver",
+            "default": "snowflake",
+            "anyOf": [
+                {
+                    "type": "string",
+                    "writeOnly": true,
+                    "format": "password",
+                    "description": "Contains config templates to be substituted at runtime. Runtime values will never be serialized.",
+                    "pattern": ".*(?<!\\\\)\\$\\{(.*?)\\}|(?<!\\\\)\\$([_a-zA-Z][_a-zA-Z0-9]*).*",
+                    "examples": [
+                        "hello_${NAME}",
+                        "${MY_CFG_VAR}"
+                    ]
+                },
+                {
+                    "type": "string"
+                }
+            ]
+        },
+        "adbc_options": {
+            "title": "Adbc Options",
+            "type": "object"
+        },
+        "result_queue_size": {
+            "title": "Result Queue Size",
+            "default": 8,
+            "exclusiveMinimum": 0,
+            "type": "integer"
+        },
+        "prefetch_concurrency": {
+            "title": "Prefetch Concurrency",
+            "default": 2,
+            "exclusiveMinimum": 0,
+            "type": "integer"
+        },
+        "duckdb_connection_string": {
+            "title": "Duckdb Connection String",
+            "anyOf": [
+                {
+                    "type": "string",
+                    "writeOnly": true,
+                    "format": "password",
+                    "description": "Contains config templates to be substituted at runtime. Runtime values will never be serialized.",
+                    "pattern": ".*(?<!\\\\)\\$\\{(.*?)\\}|(?<!\\\\)\\$([_a-zA-Z][_a-zA-Z0-9]*).*",
+                    "examples": [
+                        "hello_${NAME}",
+                        "${MY_CFG_VAR}"
+                    ]
+                },
+                {
+                    "type": "string"
+                }
+            ]
+        },
+        "arrow_replay_strategy": {
+            "title": "Arrow Replay Strategy",
+            "default": "ipc",
+            "enum": [
+                "memory",
+                "ipc",
+                "duckdb"
+            ],
+            "type": "string"
+        },
+        "arrow_replay_directory": {
+            "title": "Arrow Replay Directory",
+            "anyOf": [
+                {
+                    "type": "string",
+                    "writeOnly": true,
+                    "format": "password",
+                    "description": "Contains config templates to be substituted at runtime. Runtime values will never be serialized.",
+                    "pattern": ".*(?<!\\\\)\\$\\{(.*?)\\}|(?<!\\\\)\\$([_a-zA-Z][_a-zA-Z0-9]*).*",
+                    "examples": [
+                        "hello_${NAME}",
+                        "${MY_CFG_VAR}"
+                    ]
+                },
+                {
+                    "type": "string"
+                }
+            ]
+        }
+    },
+    "required": [
+        "name",
+        "account",
+        "user",
+        "database",
+        "schema",
+        "warehouse",
+        "role"
+    ],
+    "additionalProperties": false,
+    "definitions": {
+        "Sorter": {
+            "title": "Sorter",
+            "type": "object",
+            "properties": {
+                "key": {
+                    "title": "Key",
+                    "type": "string"
+                },
+                "reverse": {
+                    "title": "Reverse",
+                    "default": false,
+                    "type": "boolean"
+                }
+            },
+            "required": [
+                "key"
+            ]
+        },
+        "PartitionerColumnValue": {
+            "title": "PartitionerColumnValue",
+            "type": "object",
+            "properties": {
+                "column_name": {
+                    "title": "Column Name",
+                    "type": "string"
+                },
+                "sort_ascending": {
+                    "title": "Sort Ascending",
+                    "default": true,
+                    "type": "boolean"
+                },
+                "method_name": {
+                    "title": "Method Name",
+                    "default": "partition_on_column_value",
+                    "enum": [
+                        "partition_on_column_value"
+                    ],
+                    "type": "string"
+                }
+            },
+            "required": [
+                "column_name"
+            ]
+        },
+        "PartitionerMultiColumnValue": {
+            "title": "PartitionerMultiColumnValue",
+            "type": "object",
+            "properties": {
+                "column_names": {
+                    "title": "Column Names",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "sort_ascending": {
+                    "title": "Sort Ascending",
+                    "default": true,
+                    "type": "boolean"
+                },
+                "method_name": {
+                    "title": "Method Name",
+                    "default": "partition_on_multi_column_values",
+                    "enum": [
+                        "partition_on_multi_column_values"
+                    ],
+                    "type": "string"
+                }
+            },
+            "required": [
+                "column_names"
+            ]
+        },
+        "PartitionerDividedInteger": {
+            "title": "PartitionerDividedInteger",
+            "type": "object",
+            "properties": {
+                "divisor": {
+                    "title": "Divisor",
+                    "type": "integer"
+                },
+                "column_name": {
+                    "title": "Column Name",
+                    "type": "string"
+                },
+                "sort_ascending": {
+                    "title": "Sort Ascending",
+                    "default": true,
+                    "type": "boolean"
+                },
+                "method_name": {
+                    "title": "Method Name",
+                    "default": "partition_on_divided_integer",
+                    "enum": [
+                        "partition_on_divided_integer"
+                    ],
+                    "type": "string"
+                }
+            },
+            "required": [
+                "divisor",
+                "column_name"
+            ]
+        },
+        "PartitionerModInteger": {
+            "title": "PartitionerModInteger",
+            "type": "object",
+            "properties": {
+                "mod": {
+                    "title": "Mod",
+                    "type": "integer"
+                },
+                "column_name": {
+                    "title": "Column Name",
+                    "type": "string"
+                },
+                "sort_ascending": {
+                    "title": "Sort Ascending",
+                    "default": true,
+                    "type": "boolean"
+                },
+                "method_name": {
+                    "title": "Method Name",
+                    "default": "partition_on_mod_integer",
+                    "enum": [
+                        "partition_on_mod_integer"
+                    ],
+                    "type": "string"
+                }
+            },
+            "required": [
+                "mod",
+                "column_name"
+            ]
+        },
+        "ColumnPartitionerYearly": {
+            "title": "ColumnPartitionerYearly",
+            "type": "object",
+            "properties": {
+                "column_name": {
+                    "title": "Column Name",
+                    "type": "string"
+                },
+                "sort_ascending": {
+                    "title": "Sort Ascending",
+                    "default": true,
+                    "type": "boolean"
+                },
+                "method_name": {
+                    "title": "Method Name",
+                    "default": "partition_on_year",
+                    "enum": [
+                        "partition_on_year"
+                    ],
+                    "type": "string"
+                }
+            },
+            "required": [
+                "column_name"
+            ]
+        },
+        "ColumnPartitionerMonthly": {
+            "title": "ColumnPartitionerMonthly",
+            "type": "object",
+            "properties": {
+                "column_name": {
+                    "title": "Column Name",
+                    "type": "string"
+                },
+                "sort_ascending": {
+                    "title": "Sort Ascending",
+                    "default": true,
+                    "type": "boolean"
+                },
+                "method_name": {
+                    "title": "Method Name",
+                    "default": "partition_on_year_and_month",
+                    "enum": [
+                        "partition_on_year_and_month"
+                    ],
+                    "type": "string"
+                }
+            },
+            "required": [
+                "column_name"
+            ]
+        },
+        "ColumnPartitionerDaily": {
+            "title": "ColumnPartitionerDaily",
+            "type": "object",
+            "properties": {
+                "column_name": {
+                    "title": "Column Name",
+                    "type": "string"
+                },
+                "sort_ascending": {
+                    "title": "Sort Ascending",
+                    "default": true,
+                    "type": "boolean"
+                },
+                "method_name": {
+                    "title": "Method Name",
+                    "default": "partition_on_year_and_month_and_day",
+                    "enum": [
+                        "partition_on_year_and_month_and_day"
+                    ],
+                    "type": "string"
+                }
+            },
+            "required": [
+                "column_name"
+            ]
+        },
+        "PartitionerDatetimePart": {
+            "title": "PartitionerDatetimePart",
+            "type": "object",
+            "properties": {
+                "datetime_parts": {
+                    "title": "Datetime Parts",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "column_name": {
+                    "title": "Column Name",
+                    "type": "string"
+                },
+                "sort_ascending": {
+                    "title": "Sort Ascending",
+                    "default": true,
+                    "type": "boolean"
+                },
+                "method_name": {
+                    "title": "Method Name",
+                    "default": "partition_on_date_parts",
+                    "enum": [
+                        "partition_on_date_parts"
+                    ],
+                    "type": "string"
+                }
+            },
+            "required": [
+                "datetime_parts",
+                "column_name"
+            ]
+        },
+        "PartitionerConvertedDatetime": {
+            "title": "PartitionerConvertedDatetime",
+            "type": "object",
+            "properties": {
+                "column_name": {
+                    "title": "Column Name",
+                    "type": "string"
+                },
+                "sort_ascending": {
+                    "title": "Sort Ascending",
+                    "default": true,
+                    "type": "boolean"
+                },
+                "method_name": {
+                    "title": "Method Name",
+                    "default": "partition_on_converted_datetime",
+                    "enum": [
+                        "partition_on_converted_datetime"
+                    ],
+                    "type": "string"
+                },
+                "date_format_string": {
+                    "title": "Date Format String",
+                    "type": "string"
+                }
+            },
+            "required": [
+                "column_name",
+                "date_format_string"
+            ]
+        },
+        "FileNamePartitionerYearly": {
+            "title": "FileNamePartitionerYearly",
+            "type": "object",
+            "properties": {
+                "regex": {
+                    "title": "Regex",
+                    "type": "string",
+                    "format": "regex"
+                },
+                "param_names": {
+                    "title": "Param Names",
+                    "default": [
+                        "year"
+                    ],
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 1,
+                    "items": [
+                        {
+                            "enum": [
+                                "year"
+                            ],
+                            "type": "string"
+                        }
+                    ]
+                },
+                "sort_ascending": {
+                    "title": "Sort Ascending",
+                    "default": true,
+                    "type": "boolean"
+                }
+            },
+            "required": [
+                "regex"
+            ]
+        },
+        "FileNamePartitionerMonthly": {
+            "title": "FileNamePartitionerMonthly",
+            "type": "object",
+            "properties": {
+                "regex": {
+                    "title": "Regex",
+                    "type": "string",
+                    "format": "regex"
+                },
+                "param_names": {
+                    "title": "Param Names",
+                    "default": [
+                        "year",
+                        "month"
+                    ],
+                    "type": "array",
+                    "minItems": 2,
+                    "maxItems": 2,
+                    "items": [
+                        {
+                            "enum": [
+                                "year"
+                            ],
+                            "type": "string"
+                        },
+                        {
+                            "enum": [
+                                "month"
+                            ],
+                            "type": "string"
+                        }
+                    ]
+                },
+                "sort_ascending": {
+                    "title": "Sort Ascending",
+                    "default": true,
+                    "type": "boolean"
+                }
+            },
+            "required": [
+                "regex"
+            ]
+        },
+        "FileNamePartitionerDaily": {
+            "title": "FileNamePartitionerDaily",
+            "type": "object",
+            "properties": {
+                "regex": {
+                    "title": "Regex",
+                    "type": "string",
+                    "format": "regex"
+                },
+                "param_names": {
+                    "title": "Param Names",
+                    "default": [
+                        "year",
+                        "month",
+                        "day"
+                    ],
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "items": [
+                        {
+                            "enum": [
+                                "year"
+                            ],
+                            "type": "string"
+                        },
+                        {
+                            "enum": [
+                                "month"
+                            ],
+                            "type": "string"
+                        },
+                        {
+                            "enum": [
+                                "day"
+                            ],
+                            "type": "string"
+                        }
+                    ]
+                },
+                "sort_ascending": {
+                    "title": "Sort Ascending",
+                    "default": true,
+                    "type": "boolean"
+                }
+            },
+            "required": [
+                "regex"
+            ]
+        },
+        "FileNamePartitionerPath": {
+            "title": "FileNamePartitionerPath",
+            "type": "object",
+            "properties": {
+                "regex": {
+                    "title": "Regex",
+                    "type": "string",
+                    "format": "regex"
+                },
+                "param_names": {
+                    "title": "Param Names",
+                    "default": [],
+                    "type": "array",
+                    "minItems": 0,
+                    "maxItems": 0
+                },
+                "sort_ascending": {
+                    "title": "Sort Ascending",
+                    "default": true,
+                    "type": "boolean"
+                }
+            },
+            "required": [
+                "regex"
+            ]
+        },
+        "BatchDefinition": {
+            "title": "BatchDefinition",
+            "description": "--Public API--Configuration for a batch of data.\n\nReferences the DataAsset to be used, and any additional parameters needed to fetch the data.",
+            "type": "object",
+            "properties": {
+                "id": {
+                    "title": "Id",
+                    "type": "string"
+                },
+                "name": {
+                    "title": "Name",
+                    "type": "string"
+                },
+                "partitioner": {
+                    "title": "Partitioner",
+                    "anyOf": [
+                        {
+                            "$ref": "#/definitions/PartitionerColumnValue"
+                        },
+                        {
+                            "$ref": "#/definitions/PartitionerMultiColumnValue"
+                        },
+                        {
+                            "$ref": "#/definitions/PartitionerDividedInteger"
+                        },
+                        {
+                            "$ref": "#/definitions/PartitionerModInteger"
+                        },
+                        {
+                            "$ref": "#/definitions/ColumnPartitionerYearly"
+                        },
+                        {
+                            "$ref": "#/definitions/ColumnPartitionerMonthly"
+                        },
+                        {
+                            "$ref": "#/definitions/ColumnPartitionerDaily"
+                        },
+                        {
+                            "$ref": "#/definitions/PartitionerDatetimePart"
+                        },
+                        {
+                            "$ref": "#/definitions/PartitionerConvertedDatetime"
+                        },
+                        {
+                            "$ref": "#/definitions/FileNamePartitionerYearly"
+                        },
+                        {
+                            "$ref": "#/definitions/FileNamePartitionerMonthly"
+                        },
+                        {
+                            "$ref": "#/definitions/FileNamePartitionerDaily"
+                        },
+                        {
+                            "$ref": "#/definitions/FileNamePartitionerPath"
+                        }
+                    ]
+                }
+            },
+            "required": [
+                "name"
+            ]
+        },
+        "SnowflakeADBCTableAsset": {
+            "title": "SnowflakeADBCTableAsset",
+            "description": "--Public API--\nA Data Asset is a collection of records within a Data Source, which is usually named based\non the underlying data system and sliced to correspond to a desired specification.\n\nData Assets are used to specify how Great Expectations will organize data into Batches.",
+            "type": "object",
+            "properties": {
+                "name": {
+                    "title": "Name",
+                    "type": "string"
+                },
+                "type": {
+                    "title": "Type",
+                    "default": "table",
+                    "enum": [
+                        "table"
+                    ],
+                    "type": "string"
+                },
+                "id": {
+                    "title": "Id",
+                    "description": "DataAsset id",
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "order_by": {
+                    "title": "Order By",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/Sorter"
+                    }
+                },
+                "batch_metadata": {
+                    "title": "Batch Metadata",
+                    "type": "object"
+                },
+                "batch_definitions": {
+                    "title": "Batch Definitions",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/BatchDefinition"
+                    }
+                },
+                "table_name": {
+                    "title": "Table Name",
+                    "type": "string"
+                },
+                "database": {
+                    "title": "Database",
+                    "type": "string"
+                },
+                "schema": {
+                    "title": "Schema",
+                    "type": "string"
+                }
+            },
+            "required": [
+                "name",
+                "table_name"
+            ],
+            "additionalProperties": false
+        },
+        "SnowflakeADBCQueryAsset": {
+            "title": "SnowflakeADBCQueryAsset",
+            "description": "--Public API--\nA Data Asset is a collection of records within a Data Source, which is usually named based\non the underlying data system and sliced to correspond to a desired specification.\n\nData Assets are used to specify how Great Expectations will organize data into Batches.",
+            "type": "object",
+            "properties": {
+                "name": {
+                    "title": "Name",
+                    "type": "string"
+                },
+                "type": {
+                    "title": "Type",
+                    "default": "query",
+                    "enum": [
+                        "query"
+                    ],
+                    "type": "string"
+                },
+                "id": {
+                    "title": "Id",
+                    "description": "DataAsset id",
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "order_by": {
+                    "title": "Order By",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/Sorter"
+                    }
+                },
+                "batch_metadata": {
+                    "title": "Batch Metadata",
+                    "type": "object"
+                },
+                "batch_definitions": {
+                    "title": "Batch Definitions",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/BatchDefinition"
+                    }
+                },
+                "query": {
+                    "title": "Query",
+                    "type": "string"
+                }
+            },
+            "required": [
+                "name",
+                "query"
+            ],
+            "additionalProperties": false
+        }
+    }
+}

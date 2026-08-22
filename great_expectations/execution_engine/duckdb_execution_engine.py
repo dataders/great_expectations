@@ -34,6 +34,8 @@ from great_expectations.execution_engine.execution_engine import ExecutionEngine
 from great_expectations.execution_engine.metric_execution_plan import (
     MetricExecutionPlan,
     MetricExpression,
+    MetricPlanDiagnostics,
+    ValidationPlan,
 )
 from great_expectations.expectations.row_conditions import (
     AndCondition,
@@ -113,6 +115,7 @@ class DuckDBExecutionEngine(ExecutionEngine):
         self._arrow_replay_directory = arrow_replay_directory
         self._arrow_replay_strategy = arrow_replay_strategy
         self._batch_resources: weakref.WeakSet[DuckDBBatchData] = weakref.WeakSet()
+        self._last_metric_plan_diagnostics: MetricPlanDiagnostics | None = None
         self._closed = False
         self._connection: duckdb.DuckDBPyConnection = duckdb.connect(
             connection_string or ":memory:"
@@ -122,6 +125,10 @@ class DuckDBExecutionEngine(ExecutionEngine):
     @property
     def connection(self) -> duckdb.DuckDBPyConnection:
         return self._connection
+
+    @property
+    def last_metric_plan_diagnostics(self) -> MetricPlanDiagnostics | None:
+        return self._last_metric_plan_diagnostics
 
     def close(self) -> None:
         if self._closed:
@@ -415,8 +422,9 @@ class DuckDBExecutionEngine(ExecutionEngine):
 
         resolved_metrics: dict[MetricConfigurationID, MetricValue] = {}
         if typed_computations:
-            plan = MetricExecutionPlan.from_computations(typed_computations)
-            resolved_metrics.update(self._resolve_metric_execution_plan(plan))
+            validation_plan = ValidationPlan.from_computations(typed_computations)
+            execution_plan = MetricExecutionPlan.from_validation_plan(validation_plan)
+            resolved_metrics.update(self._resolve_metric_execution_plan(execution_plan))
         if legacy_computations:
             resolved_metrics.update(self._resolve_legacy_metric_bundle(legacy_computations))
         return resolved_metrics
@@ -425,6 +433,7 @@ class DuckDBExecutionEngine(ExecutionEngine):
         self,
         plan: MetricExecutionPlan,
     ) -> dict[MetricConfigurationID, MetricValue]:
+        self._last_metric_plan_diagnostics = plan.diagnostics
         compiler = DuckDBMetricCompiler()
         resolved_metrics: dict[MetricConfigurationID, MetricValue] = {}
 

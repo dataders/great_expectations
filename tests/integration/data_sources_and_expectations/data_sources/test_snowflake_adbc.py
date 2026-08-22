@@ -10,6 +10,18 @@ from great_expectations.datasource.fluent.snowflake_adbc_datasource import (
     SnowflakeADBCDatasource,
 )
 from great_expectations.execution_engine.arrow_batch_source import ArrowQueryStream
+from great_expectations.execution_engine.metric_execution_plan import (
+    AggregateFunction,
+    AggregateMetricExpression,
+    BetweenPredicate,
+    ColumnComparisonPredicate,
+    ColumnReference,
+    ComparisonOperator,
+    ConditionalCountMetricExpression,
+)
+from great_expectations.execution_engine.snowflake_metric_compiler import (
+    SnowflakeMetricCompiler,
+)
 
 
 class _Resource:
@@ -67,12 +79,19 @@ def test_adbc_arrow_stream_is_validated_by_duckdb(mocker, tmp_path) -> None:
     row_count = validator.expect_table_row_count_to_equal(3)
     mean = validator.expect_column_mean_to_be_between(column="value", min_value=20, max_value=20)
     nonnull = validator.expect_column_values_to_not_be_null(column="nullable")
+    pair_equal = validator.expect_column_pair_values_to_be_equal(column_A="id", column_B="value")
+    pair_greater = validator.expect_column_pair_values_a_to_be_greater_than_b(
+        column_A="value", column_B="id"
+    )
 
     assert row_count.success
     assert mean.success
     assert mean.result["observed_value"] == 20.0
     assert not nonnull.success
     assert nonnull.result["unexpected_count"] == 2
+    assert not pair_equal.success
+    assert pair_equal.result["unexpected_count"] == 3
+    assert pair_greater.success
     assert source.query_count == 2  # asset connection probe plus one validation extraction
 
 
@@ -121,5 +140,34 @@ def test_live_snowflake_adbc_stream_is_validated_by_duckdb(tmp_path) -> None:
         assert row_count.success
         assert mean.success
         assert mean.result["observed_value"] == 20.0
+
+        compiler = SnowflakeMetricCompiler()
+        expressions = (
+            AggregateMetricExpression(AggregateFunction.COUNT),
+            AggregateMetricExpression(AggregateFunction.MEAN, ColumnReference("VALUE")),
+            AggregateMetricExpression(AggregateFunction.MEDIAN, ColumnReference("VALUE")),
+            ConditionalCountMetricExpression(BetweenPredicate(ColumnReference("VALUE"), 15, 25)),
+            ConditionalCountMetricExpression(
+                ColumnComparisonPredicate(
+                    ColumnReference("VALUE"),
+                    ComparisonOperator.GREATER_THAN,
+                    ColumnReference("ID"),
+                )
+            ),
+        )
+        projection = ", ".join(
+            f"{compiler.compile(expression)} AS m{index}"
+            for index, expression in enumerate(expressions)
+        )
+        with datasource.get_arrow_source().execute(
+            "SELECT "
+            f"{projection} "
+            "FROM (SELECT column1 AS id, column2 AS value "
+            "FROM VALUES (1, 10), (2, 20), (3, 30))",
+            query_tag="gx_validation_plan_compiler",
+        ) as stream:
+            compiled_result = stream.reader.read_all().to_pylist()[0]
+
+        assert list(compiled_result.values()) == [3, 20, 20, 1, 3]
     finally:
         datasource.close()

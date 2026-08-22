@@ -14,16 +14,24 @@ from great_expectations.execution_engine.metric_execution_plan import (
     AggregateFunction,
     AggregateMetricExpression,
     AndPredicate,
+    BetweenPredicate,
     BooleanPredicate,
+    ColumnComparisonPredicate,
     ColumnReference,
     ComparisonOperator,
     ComparisonPredicate,
     ConditionalCountMetricExpression,
     InSetPredicate,
     MetricExecutionPlan,
+    MetricExpression,
     NotPredicate,
     NullPredicate,
     RegexPredicate,
+    ResultDetailLevel,
+    ValidationPlan,
+)
+from great_expectations.execution_engine.snowflake_metric_compiler import (
+    SnowflakeMetricCompiler,
 )
 from great_expectations.validator.metric_configuration import MetricConfiguration
 from great_expectations.validator.validation_graph import ValidationGraph
@@ -33,13 +41,15 @@ pytestmark = pytest.mark.unit
 
 def _computation(
     metric_name: str,
-    expression: AggregateMetricExpression,
+    expression: MetricExpression,
     domain_kwargs: dict,
+    value_kwargs: dict | None = None,
 ) -> MetricComputationConfiguration:
     return MetricComputationConfiguration(
         metric_configuration=MetricConfiguration(
             metric_name=metric_name,
             metric_domain_kwargs=domain_kwargs,
+            metric_value_kwargs=value_kwargs,
         ),
         metric_fn=expression,
         metric_provider_kwargs={},
@@ -75,10 +85,38 @@ def test_plan_fuses_metrics_with_the_same_domain() -> None:
     assert plan.logical_metric_count == 2
     assert plan.physical_query_count == 1
     assert plan.scans_avoided == 1
+    assert plan.diagnostics.logical_metric_count == 2
+    assert plan.diagnostics.physical_query_count == 1
+    assert plan.diagnostics.scans_avoided == 1
     assert [metric.alias for metric in plan.queries[0].metrics] == ["m0", "m1"]
     assert [metric.metric_id for metric in plan.queries[0].metrics] == [
         computation.metric_configuration.id for computation in computations
     ]
+
+
+def test_validation_plan_preserves_logical_domains_and_result_requirements() -> None:
+    computation = _computation(
+        "column_values.between.unexpected_count",
+        ConditionalCountMetricExpression(BooleanPredicate(True)),
+        {"batch_id": "batch", "column": "value"},
+        {
+            "result_format": {
+                "result_format": "COMPLETE",
+                "partial_unexpected_count": 25,
+                "unexpected_index_column_names": ["id"],
+                "return_unexpected_index_query": True,
+            }
+        },
+    )
+
+    plan = ValidationPlan.from_computations([computation])
+
+    assert len(plan.domains) == 1
+    assert plan.metrics[0].result.detail is ResultDetailLevel.COMPLETE
+    assert plan.metrics[0].result.partial_unexpected_count == 25
+    assert plan.metrics[0].result.unexpected_index_columns == ("id",)
+    assert plan.metrics[0].result.return_unexpected_index_query
+    assert MetricExecutionPlan.from_validation_plan(plan).logical_metric_count == 1
 
 
 def test_plan_separates_different_domains() -> None:
@@ -124,8 +162,49 @@ def test_duckdb_compiler_compiles_nested_typed_predicates() -> None:
     )
 
     assert DuckDBMetricCompiler().compile_predicate(predicate) == (
-        '("odd""column" IS NOT NULL) AND '
-        '(NOT (("odd""column" >= 2) AND ("odd""column" IN (2, 3))))'
+        '("odd""column" IS NOT NULL) AND (NOT (("odd""column" >= 2) AND ("odd""column" IN (2, 3))))'
+    )
+
+
+def test_compilers_handle_column_pairs_and_range_boundaries() -> None:
+    predicate = AndPredicate(
+        (
+            ColumnComparisonPredicate(
+                ColumnReference("actual"),
+                ComparisonOperator.EQUAL,
+                ColumnReference("expected"),
+            ),
+            BetweenPredicate(
+                ColumnReference("score"),
+                lower_bound=0,
+                upper_bound=1,
+                include_upper=False,
+            ),
+        )
+    )
+    expected = '("actual" = "expected") AND (("score" >= 0) AND ("score" < 1))'
+
+    assert DuckDBMetricCompiler().compile_predicate(predicate) == expected
+    assert SnowflakeMetricCompiler().compile_predicate(predicate) == expected
+
+
+def test_snowflake_compiler_uses_snowflake_regex_and_shared_aggregates() -> None:
+    compiler = SnowflakeMetricCompiler()
+
+    assert (
+        compiler.compile(
+            AggregateMetricExpression(
+                AggregateFunction.MEDIAN,
+                ColumnReference('odd"column'),
+            )
+        )
+        == 'MEDIAN("odd""column")'
+    )
+    assert (
+        compiler.compile(
+            ConditionalCountMetricExpression(RegexPredicate(ColumnReference("value"), "^a"))
+        )
+        == "COUNT_IF(REGEXP_LIKE(\"value\", '^a'))"
     )
 
 
@@ -133,8 +212,9 @@ def test_duckdb_compiler_escapes_regex_literals() -> None:
     predicate = RegexPredicate(ColumnReference('odd"column'), "^O'Reilly$")
 
     assert DuckDBMetricCompiler().compile_predicate(predicate) == (
-        'regexp_matches("odd""column", \'^O\'\'Reilly$\')'
+        "regexp_matches(\"odd\"\"column\", '^O''Reilly$')"
     )
+
 
 def test_duckdb_engine_executes_typed_metrics_as_one_query(monkeypatch) -> None:
     class FakeAggregateResult:
@@ -176,6 +256,11 @@ def test_duckdb_engine_executes_typed_metrics_as_one_query(monkeypatch) -> None:
         computations[0].metric_configuration.id: 5,
         computations[1].metric_configuration.id: 2.5,
     }
+    diagnostics = engine.last_metric_plan_diagnostics
+    assert diagnostics is not None
+    assert diagnostics.logical_metric_count == 2
+    assert diagnostics.physical_query_count == 1
+    assert diagnostics.scans_avoided == 1
 
 
 def test_validation_graph_fuses_typed_duckdb_aggregates(monkeypatch) -> None:
@@ -223,6 +308,7 @@ def test_additional_typed_aggregates_preserve_results() -> None:
 
     assert resolve("column.distinct_values.count") == 5
     assert math.isclose(resolve("column.standard_deviation"), math.sqrt(12.5))
+    assert resolve("column.median") == 3
 
 
 @pytest.mark.parametrize(

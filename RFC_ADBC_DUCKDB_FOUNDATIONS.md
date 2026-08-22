@@ -35,31 +35,34 @@ This is not a performance claim by assertion. The design creates a boundary at w
 
 ## Evidence from the spike
 
-Evidence provenance matters because the Snowflake and DuckDB work currently live on separate
-local commits. Snowflake transport code is in local-only commit
-`a4efd0b882d7bccb3022630abaf0468a62d184f8` on branch
-`dataders/snowflake-arrow-record-batches`; that commit is not an ancestor of this RFC branch and
-has not been pushed to a reviewable remote. This RFC branch therefore does **not** claim a
-reviewable or currently reproducible credentialed Snowflake integration test. Until the commits
-are stacked or the Snowflake commit is published, reviewers should treat the following
-Snowflake-specific bullets as prototype observations, not branch-local evidence.
+Evidence is consolidated on `codex/adbc-columnar-stack`. Merge commit `9b8f7493c` contains the
+DuckDB, Arrow ingestion, replay, typed-metric, and lifecycle foundations. Commit `53d23ac5d`
+preserves the native Snowflake connector control. Commit `1f9272bf5` adds the ADBC transport and
+opt-in Snowflake ADBC datasource. These are local commits until the branch is published, but they
+are now one ancestor chain and can be reviewed and tested together.
 
-The experimental vertical slice observed:
+The experimental vertical slice now demonstrates:
 
 - key-pair authentication to Snowflake;
-- Snowflake query execution through Ibis's native Snowflake backend and Python connector;
-- Arrow batch retrieval without pandas;
+- Snowflake query execution through both the direct connector control and Foundry Snowflake ADBC;
+- owned `RecordBatchReader` retrieval without pandas or SQLAlchemy;
 - ingestion into a native `DuckDBExecutionEngine`;
-- successful GX row-count and mean expectations executed by DuckDB.
-- an engine-neutral typed aggregate-expression model and `MetricExecutionPlan`;
-- compilation and one-query DuckDB fusion for row count, min, max, mean, sum, sample standard deviation, and distinct count while preserving existing GX metric IDs and results.
-- typed nullity, comparison, range, set-membership, regex, boolean, negation, and logical predicates used by DuckDB map metrics;
+- successful GX aggregate, column-map, and column-pair expectations executed by DuckDB;
+- concrete logical `ValidationPlan` and physical `MetricExecutionPlan` types;
+- DuckDB and Snowflake compilation for shared aggregate and predicate expressions;
+- compilation and one-query DuckDB fusion for row count, min, max, mean, median, sum,
+  sample standard deviation, and distinct count while preserving existing GX metric IDs and
+  results;
+- typed nullity, literal and column comparison, range, set-membership, regex, boolean,
+  negation, and logical predicates used by DuckDB map metrics;
 - fused conditional-count queries plus unchanged unexpected values, indices, and query results driven by the same typed predicate tree.
 
-Branch-local evidence covers Arrow ingestion/replay, DuckDB execution, typed plan compilation,
-and metric parity tests. It does not cover Snowflake authentication or transport. This verifies
-feasibility, not production readiness. It did not benchmark ADBC, establish broad expectation
-parity, or prove end-to-end zero-copy behavior.
+Credentialed tests cover Snowflake key-pair ADBC extraction, Arrow IPC replay, DuckDB expectation
+execution, and direct execution of a Snowflake-compiled typed plan. A local parity gate compares
+11 representative configurations across DuckDB/Arrow, pandas, and SQLAlchemy/SQLite. This
+verifies an end-to-end experimental slice, not production readiness: external-browser auth is
+configured but not automated, platform qualification and large-result ADBC benchmarks remain,
+and no end-to-end zero-copy claim is made.
 
 The experiment also exposed an important lifecycle constraint: a `pyarrow.RecordBatchReader` is
 forward-only. A validation graph that issues multiple metric queries cannot blindly rescan the
@@ -306,6 +309,13 @@ A local comparison found:
 - 47 filename-level overlaps with the 60 GX core expectation modules in the compared checkout;
 - generalized primitives including `expression_is_true`, `equal_expression`, and `expression_between`;
 - backend differences isolated through `adapter.dispatch` for functions and expectation SQL.
+
+The overlap spans the same initial semantic families exercised by this spike: table row counts;
+column min, max, mean, median, and sum; nullity; bounded ranges; set membership; regex matching;
+and column-pair equality and ordering. The remaining macros identify the next useful plan nodes:
+distinct-set comparisons, quantiles, ordered series, multi-column uniqueness, cross-table metrics,
+and date-recency predicates. This is an inventory for prioritizing typed nodes, not a proposal to
+translate macro source mechanically.
 
 This is supporting evidence that much of the expectation surface can be represented by a smaller semantic vocabulary plus dialect capabilities. The architecture does not depend on this repository or its Jinja macros.
 
@@ -631,11 +641,20 @@ These fields are necessary to make execution-policy decisions evidence-based.
 
 - This document is a proposal, not an accepted GX design.
 - The supporting code is an experimental branch and must not be presented as production support.
-- Live validation confirmed key-pair Snowflake → Ibis/native connector → Arrow → DuckDB for a narrow row-count/mean path.
+- Live validation confirms key-pair Snowflake ADBC → Arrow IPC → DuckDB → GX, plus Snowflake
+  execution of the shared typed aggregate/predicate compiler.
 - Local synthetic replay benchmarks cover in-memory Arrow, memory-mapped IPC, and DuckDB materialization up to a 1 GB logical result; they do not include Snowflake transfer or ADBC.
-- A typed aggregate-plan slice is implemented for seven DuckDB metrics and has demonstrated four compatible metrics fused into one physical query through the existing `ValidationGraph`.
-- The typed predicate slice covers null/non-null, between, and in-set conditions; two independent unexpected-count metrics over one domain have been fused into one physical query while detailed result formats remain compatible.
-- Snowflake ADBC has not yet been installed or benchmarked in the spike described here.
+- A typed aggregate-plan slice is implemented for eight DuckDB metrics and has demonstrated four
+  compatible metrics fused into one physical query through the existing `ValidationGraph`.
+- The typed predicate slice covers null/non-null, literal comparison, column-pair comparison,
+  between, in-set, and regex conditions; two independent unexpected-count metrics over one
+  domain have been fused into one physical query while detailed result formats remain compatible.
+- The semantic parity gate covers 11 configurations, not the full GX expectation catalog. It
+  intentionally records that pandas and SQL backends already differ for some null comparisons;
+  parity policy must define an authoritative contract rather than blindly choosing one backend.
+- Foundry Snowflake ADBC 1.13.0 is installed and credentialed smoke tests pass. Large-result
+  transport benchmarks, multi-platform driver qualification, automated external-browser auth,
+  and source query-ID capture remain open production gates.
 - The 62/47/60 `dbt-expectations` comparison is filename-level analysis of local checkouts, not proof of semantic equivalence.
 - Driver versions, stewardship, registry metadata, and platform support can change. Release qualification must use pinned artifacts and current primary documentation.
 - Benchmarks must separate Snowflake result-cache effects from transport and execution effects.

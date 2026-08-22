@@ -10,6 +10,7 @@ from typing import Any, Literal, Mapping, Sequence
 from cryptography.hazmat.primitives import serialization
 
 from great_expectations.compatibility.adbc import adbc_dbapi
+from great_expectations.compatibility.typing_extensions import override
 from great_expectations.execution_engine.arrow_batch_source import (
     ArrowBatchSource,
     ArrowQueryMetadata,
@@ -170,6 +171,7 @@ class SnowflakeADBCArrowBatchSource(ArrowBatchSource):
     def config(self) -> SnowflakeADBCConfig:
         return self._config
 
+    @override
     def execute(
         self,
         sql: str,
@@ -216,11 +218,13 @@ class SnowflakeADBCArrowBatchSource(ArrowBatchSource):
         self._streams.add(stream)
         return stream
 
+    @override
     def test_connection(self) -> None:
         with self.execute("SELECT 1", query_tag="gx_test_connection") as stream:
             for _batch in stream:
                 pass
 
+    @override
     def close(self) -> None:
         if self._closed:
             return

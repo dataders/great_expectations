@@ -9,7 +9,9 @@ from great_expectations.execution_engine.metric_execution_plan import (
     AggregateFunction,
     AggregateMetricExpression,
     AndPredicate,
+    BetweenPredicate,
     BooleanPredicate,
+    ColumnComparisonPredicate,
     ComparisonPredicate,
     ConditionalCountMetricExpression,
     InSetPredicate,
@@ -31,6 +33,7 @@ class DuckDBMetricCompiler:
         AggregateFunction.MAX: "MAX",
         AggregateFunction.SUM: "SUM",
         AggregateFunction.MEAN: "AVG",
+        AggregateFunction.MEDIAN: "MEDIAN",
         AggregateFunction.STANDARD_DEVIATION_SAMPLE: "STDDEV_SAMP",
     }
 
@@ -53,6 +56,19 @@ class DuckDBMetricCompiler:
             return (
                 f"{quote_ident(predicate.column.name)} {predicate.operator.value} "
                 f"{sql_literal(predicate.value)}"
+            )
+        if isinstance(predicate, ColumnComparisonPredicate):
+            return (
+                f"{quote_ident(predicate.left.name)} {predicate.operator.value} "
+                f"{quote_ident(predicate.right.name)}"
+            )
+        if isinstance(predicate, BetweenPredicate):
+            lower_operator = ">=" if predicate.include_lower else ">"
+            upper_operator = "<=" if predicate.include_upper else "<"
+            column = quote_ident(predicate.column.name)
+            return (
+                f"({column} {lower_operator} {sql_literal(predicate.lower_bound)}) AND "
+                f"({column} {upper_operator} {sql_literal(predicate.upper_bound)})"
             )
         if isinstance(predicate, InSetPredicate):
             operator = "NOT IN" if predicate.negated else "IN"

@@ -654,7 +654,7 @@
         },
         "DataFrameAsset": {
             "title": "DataFrameAsset",
-            "description": "A DuckDB DataAsset backed by data already in memory.\n\nAccepts a pandas.DataFrame, pyarrow.Table, polars.DataFrame, or duckdb.DuckDBPyRelation.\nEverything but pandas.DataFrame is handed to DuckDB zero-copy, via its Arrow interop.",
+            "description": "A DuckDB DataAsset backed by data already in memory.\n\nAccepts a pandas.DataFrame, pyarrow.Table, pyarrow.RecordBatch, polars.DataFrame,\nor duckdb.DuckDBPyRelation. Arrow Tables and RecordBatches retain their buffers;\nPolars and DuckDB relations also use DuckDB's native interop without a pandas\nround-trip.",
             "type": "object",
             "properties": {
                 "name": {

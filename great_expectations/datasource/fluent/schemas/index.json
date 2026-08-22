@@ -18,6 +18,7 @@
     "RedshiftDatasource.json": "add_or_update_redshift",
     "SQLDatasource.json": "add_or_update_sql",
     "SQLServerDatasource.json": "add_or_update_sql_server",
+    "SnowflakeADBCDatasource.json": "add_or_update_snowflake_adbc",
     "SnowflakeDatasource.json": "add_or_update_snowflake",
     "SparkAzureBlobStorageDatasource.json": "add_or_update_spark_abs",
     "SparkDBFSDatasource.json": "add_or_update_spark_dbfs",

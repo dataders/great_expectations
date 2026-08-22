@@ -2,9 +2,15 @@ from __future__ import annotations
 
 from great_expectations.compatibility.sqlalchemy import sqlalchemy as sa
 from great_expectations.execution_engine import (
+    DuckDBExecutionEngine,
     PandasExecutionEngine,
     SparkDFExecutionEngine,
     SqlAlchemyExecutionEngine,
+)
+from great_expectations.execution_engine.metric_execution_plan import (
+    ColumnComparisonPredicate,
+    ColumnReference,
+    ComparisonOperator,
 )
 from great_expectations.expectations.metrics.map_metric_provider import (
     ColumnPairMapMetricProvider,
@@ -60,3 +66,19 @@ class ColumnPairValuesAGreaterThanB(ColumnPairMapMetricProvider):
             return (temp_column_A >= temp_column_B) | (temp_column_A.eqNullSafe(temp_column_B))
         else:
             return temp_column_A > temp_column_B
+
+    @column_pair_condition_partial(engine=DuckDBExecutionEngine)
+    def _duckdb(cls, column_A, column_B, _column_A_name, _column_B_name, **kwargs):
+        left = ColumnReference(_column_A_name)
+        right = ColumnReference(_column_B_name)
+        or_equal: bool = kwargs.get("or_equal") or False
+        comparison = ColumnComparisonPredicate(
+            left,
+            (
+                ComparisonOperator.GREATER_THAN_OR_EQUAL
+                if or_equal
+                else ComparisonOperator.GREATER_THAN
+            ),
+            right,
+        )
+        return comparison

@@ -12,6 +12,8 @@ Requirements
 - **reqs/requirements-dev-cloud.txt**: dependencies needed for GX Cloud; `pip install ".[cloud]"`
 - **reqs/requirements-dev-spark.txt**: `pip install ".[spark]"`
 - **reqs/requirements-dev-arrow.txt**: `pip install ".[arrow]"`
+- **reqs/requirements-dev-snowflake-adbc.txt**: `pip install ".[snowflake-adbc]"`;
+  install the native Snowflake driver separately with `dbc install snowflake`
 - **reqs/requirements-dev-azure.txt**: `pip install ".[azure]"` and `pip install ".[azure_secrets]"`
 - **reqs/requirements-dev-excel.txt**: `pip install ".[excel]"`
 - **reqs/requirements-dev-pagerduty.txt**: `pip install ".[pagerduty]"`
