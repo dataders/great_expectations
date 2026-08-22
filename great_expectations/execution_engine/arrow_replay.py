@@ -130,6 +130,11 @@ class ArrowIPCReplay:
             with contextlib.suppress(FileNotFoundError):
                 path.unlink()
             raise
+        finally:
+            close_reader = getattr(reader, "close", None)
+            if close_reader is not None:
+                with contextlib.suppress(Exception):
+                    close_reader()
 
     @property
     def path(self) -> Path:

@@ -1,0 +1,3 @@
+adbc-driver-manager>=1.8.0
+duckdb>=1.0.0
+pyarrow>=14

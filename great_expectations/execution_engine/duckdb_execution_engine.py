@@ -6,7 +6,7 @@ import logging
 import uuid
 import weakref
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional, Tuple, cast
+from typing import TYPE_CHECKING, Any, Literal, Optional, Tuple, cast
 
 import great_expectations.exceptions as gx_exceptions
 from great_expectations.compatibility.duckdb import duckdb
@@ -21,6 +21,7 @@ from great_expectations.core.batch_spec import (
     RuntimeDataBatchSpec,
 )
 from great_expectations.core.id_dict import IDDict
+from great_expectations.execution_engine.arrow_batch_source import ArrowQueryStream
 from great_expectations.execution_engine.arrow_replay import ArrowIPCReplay
 from great_expectations.execution_engine.duckdb_batch_data import DuckDBBatchData
 from great_expectations.execution_engine.duckdb_metric_compiler import DuckDBMetricCompiler
@@ -79,6 +80,16 @@ class _TemporaryTable:
         self._closed = True
 
 
+class _ArrowTable:
+    """Keep a reusable in-memory Arrow table alive for a DuckDB relation."""
+
+    def __init__(self, table: pa.Table) -> None:
+        self.table = table
+
+    def close(self) -> None:
+        self.table = None
+
+
 class DuckDBExecutionEngine(ExecutionEngine):
     """An ExecutionEngine backed directly by the `duckdb` Python package.
 
@@ -96,9 +107,11 @@ class DuckDBExecutionEngine(ExecutionEngine):
         *args,
         connection_string: Optional[str] = None,
         arrow_replay_directory: str | Path | None = None,
+        arrow_replay_strategy: Literal["memory", "ipc", "duckdb"] = "ipc",
         **kwargs,
     ) -> None:
         self._arrow_replay_directory = arrow_replay_directory
+        self._arrow_replay_strategy = arrow_replay_strategy
         self._batch_resources: weakref.WeakSet[DuckDBBatchData] = weakref.WeakSet()
         self._closed = False
         self._connection: duckdb.DuckDBPyConnection = duckdb.connect(
@@ -129,9 +142,49 @@ class DuckDBExecutionEngine(ExecutionEngine):
         return batch_data
 
     def _batch_data_from_runtime_data(self, batch_data: Any) -> DuckDBBatchData:
-        if pa and isinstance(batch_data, pa.RecordBatchReader):
+        stream = batch_data if isinstance(batch_data, ArrowQueryStream) else None
+        reader = stream.reader if stream is not None else batch_data
+        if pa and isinstance(reader, pa.RecordBatchReader):
+            try:
+                return self._batch_data_from_record_batch_reader(reader)
+            finally:
+                if stream is not None:
+                    stream.close()
+        return self._track_batch_data(
+            DuckDBBatchData(self, self._relation_from_runtime_data(batch_data))
+        )
+
+    def _batch_data_from_record_batch_reader(self, reader: pa.RecordBatchReader) -> DuckDBBatchData:
+        if self._arrow_replay_strategy == "memory":
+            try:
+                table_resource = _ArrowTable(reader.read_all())
+            finally:
+                reader.close()
+            relation = self.connection.from_arrow(table_resource.table)
+            return self._track_batch_data(
+                DuckDBBatchData(self, relation, owned_resources=(table_resource,))
+            )
+
+        if self._arrow_replay_strategy == "duckdb":
+            try:
+                scan_relation = self.connection.from_arrow(reader)  # noqa: F841 # FIXME CoP
+                table_name = f"_gx_batch_{uuid.uuid4().hex}"
+                self.connection.execute(
+                    f"CREATE TEMP TABLE {quote_ident(table_name)} AS SELECT * FROM scan_relation"
+                )
+            finally:
+                reader.close()
+            return self._track_batch_data(
+                DuckDBBatchData(
+                    self,
+                    self.connection.table(table_name),
+                    owned_resources=(_TemporaryTable(self.connection, table_name),),
+                )
+            )
+
+        if self._arrow_replay_strategy == "ipc":
             replay = ArrowIPCReplay.from_reader(
-                batch_data,
+                reader,
                 directory=self._arrow_replay_directory,
             )
             try:
@@ -142,15 +195,15 @@ class DuckDBExecutionEngine(ExecutionEngine):
             return self._track_batch_data(
                 DuckDBBatchData(self, relation, owned_resources=(replay,))
             )
-        return self._track_batch_data(
-            DuckDBBatchData(self, self._relation_from_runtime_data(batch_data))
+        raise ValueError(  # noqa: TRY003 # FIXME CoP
+            f"Unsupported Arrow replay strategy: {self._arrow_replay_strategy}"
         )
 
     def _relation_from_runtime_data(self, batch_data: Any) -> duckdb.DuckDBPyRelation:
         """Converts supported in-memory batch data into a DuckDB relation.
 
-        A `pyarrow.RecordBatchReader` is first spooled to owned, memory-mapped Arrow
-        IPC by :meth:`_batch_data_from_runtime_data`, because it is one-shot.
+        A `pyarrow.RecordBatchReader` is first made replayable according to the
+        configured memory, IPC, or DuckDB strategy because it is one-shot.
         `duckdb.DuckDBPyRelation` is returned as-is. `pyarrow.Table`,
         `pyarrow.RecordBatch`, and `polars.DataFrame` are handed to DuckDB's Arrow
         interop (`connection.from_arrow`), which scans the underlying Arrow buffers
@@ -169,6 +222,7 @@ class DuckDBExecutionEngine(ExecutionEngine):
         raise gx_exceptions.GreatExpectationsError(  # noqa: TRY003 # FIXME CoP
             "DuckDBExecutionEngine requires batch data that is a pandas DataFrame, a "
             "pyarrow.Table, a pyarrow.RecordBatch, a pyarrow.RecordBatchReader, a "
+            "managed ArrowQueryStream, a "
             "polars.DataFrame, a "
             "duckdb.DuckDBPyRelation, or a "
             "DuckDBBatchData object."
@@ -213,6 +267,7 @@ class DuckDBExecutionEngine(ExecutionEngine):
                     raise gx_exceptions.ExecutionEngineError(  # noqa: TRY003 # FIXME CoP
                         "RuntimeDataBatchSpec must provide a pandas DataFrame, pyarrow.Table, "
                         "pyarrow.RecordBatch, pyarrow.RecordBatchReader, polars.DataFrame, "
+                        "managed ArrowQueryStream, "
                         "duckdb.DuckDBPyRelation, or "
                         "DuckDBBatchData object "
                         "for DuckDBExecutionEngine."

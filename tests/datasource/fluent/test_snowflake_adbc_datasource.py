@@ -1,0 +1,184 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import pytest
+
+from great_expectations.compatibility import pydantic
+from great_expectations.compatibility.pyarrow import pyarrow as pa
+from great_expectations.datasource.fluent.snowflake_adbc_datasource import (
+    SnowflakeADBCDatasource,
+    SnowflakeADBCQueryAsset,
+    SnowflakeADBCTableAsset,
+)
+from great_expectations.datasource.fluent.sources import DataSourceManager
+from great_expectations.execution_engine.arrow_batch_source import ArrowQueryStream
+from great_expectations.execution_engine.duckdb_batch_data import DuckDBBatchData
+
+if TYPE_CHECKING:
+    from great_expectations.data_context import EphemeralDataContext
+
+pytestmark = pytest.mark.unit
+
+
+class _Cursor:
+    def __init__(self) -> None:
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _Connection:
+    def __init__(self) -> None:
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _Source:
+    def __init__(self) -> None:
+        self.calls = []
+        self.resources = []
+        self.closed = False
+
+    def execute(self, sql, parameters=None, *, query_tag=None) -> ArrowQueryStream:
+        self.calls.append((sql, parameters, query_tag))
+        table = pa.table({"id": [1, 2, 3], "value": [10, 20, 30], "nullable": [None, 1, None]})
+        reader = pa.RecordBatchReader.from_batches(table.schema, table.to_batches(max_chunksize=2))
+        cursor = _Cursor()
+        connection = _Connection()
+        self.resources.append((cursor, connection))
+        return ArrowQueryStream(reader=reader, cursor=cursor, connection=connection)
+
+    def test_connection(self) -> None:
+        pass
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _datasource(**kwargs) -> SnowflakeADBCDatasource:
+    values = {
+        "name": "snowflake_adbc",
+        "account": "org-account",
+        "user": "gx_user",
+        "database": "analytics",
+        "schema": "quality",
+        "warehouse": "compute_wh",
+        "role": "quality_role",
+        "private_key_path": "/keys/rsa_key.p8",
+    }
+    values.update(kwargs)
+    return SnowflakeADBCDatasource(**values)
+
+
+def test_datasource_is_registered() -> None:
+    assert DataSourceManager.type_lookup["snowflake_adbc"] is SnowflakeADBCDatasource
+
+
+def test_external_browser_authentication_requires_no_secret() -> None:
+    datasource = _datasource(
+        auth_type="external_browser",
+        private_key_path=None,
+    )
+
+    assert datasource.get_arrow_source().config.auth_type == "external_browser"
+
+
+def test_key_pair_requires_exactly_one_key_source() -> None:
+    with pytest.raises(pydantic.ValidationError, match="exactly one"):
+        _datasource(private_key_path=None)
+    with pytest.raises(pydantic.ValidationError, match="exactly one"):
+        _datasource(private_key="also-a-key")
+
+
+def test_table_asset_quotes_namespace() -> None:
+    datasource = _datasource()
+    datasource._arrow_source = _Source()
+    asset = datasource.add_table_asset(
+        name="events",
+        table_name='odd"table',
+        database="raw",
+        schema_name="landing",
+    )
+
+    assert isinstance(asset, SnowflakeADBCTableAsset)
+    assert asset._query() == 'SELECT * FROM "raw"."landing"."odd""table"'
+
+
+@pytest.mark.parametrize("strategy", ["memory", "ipc", "duckdb"])
+def test_table_asset_streams_once_and_is_repeatable(
+    strategy,
+    tmp_path,
+    ephemeral_context_with_defaults: EphemeralDataContext,
+) -> None:
+    datasource = _datasource(
+        arrow_replay_strategy=strategy,
+        arrow_replay_directory=str(tmp_path),
+    )
+    datasource._data_context = ephemeral_context_with_defaults
+    source = _Source()
+    datasource._arrow_source = source
+    asset = datasource.add_table_asset(name="events", table_name="EVENTS")
+
+    batch = asset.get_batch(asset.build_batch_request())
+
+    assert isinstance(batch.data, DuckDBBatchData)
+    assert batch.data.relation.aggregate("sum(value)").fetchone() == (60,)
+    assert batch.data.relation.aggregate("sum(value)").fetchone() == (60,)
+    assert source.calls == [
+        (
+            'SELECT * FROM "analytics"."quality"."EVENTS" LIMIT 1',
+            None,
+            "gx_test_asset_events",
+        ),
+        (
+            'SELECT * FROM "analytics"."quality"."EVENTS"',
+            None,
+            "gx_validation_snowflake_adbc_events",
+        ),
+    ]
+    assert all(cursor.closed and connection.closed for cursor, connection in source.resources)
+    if strategy == "ipc":
+        assert len(list(tmp_path.glob("gx-arrow-replay-*.arrow"))) == 1
+        batch.data.close()
+        assert list(tmp_path.glob("gx-arrow-replay-*.arrow")) == []
+
+
+def test_query_asset_uses_same_arrow_path(
+    ephemeral_context_with_defaults: EphemeralDataContext,
+) -> None:
+    datasource = _datasource(arrow_replay_strategy="memory")
+    datasource._data_context = ephemeral_context_with_defaults
+    source = _Source()
+    datasource._arrow_source = source
+    asset = datasource.add_query_asset(
+        name="recent",
+        query="WITH recent AS (SELECT 1) SELECT * FROM recent",
+    )
+
+    batch = datasource.get_batch(asset.build_batch_request())
+
+    assert isinstance(asset, SnowflakeADBCQueryAsset)
+    assert batch.data.relation.fetchall() == [
+        (1, 10, None),
+        (2, 20, 1),
+        (3, 30, None),
+    ]
+    assert source.calls[0][0].startswith("SELECT * FROM (")
+    assert source.calls[1][0] == asset.query
+
+
+def test_close_releases_transport_and_execution_engine() -> None:
+    datasource = _datasource()
+    source = _Source()
+    datasource._arrow_source = source
+    datasource.get_execution_engine()
+
+    datasource.close()
+
+    assert source.closed
+    assert datasource._arrow_source is None
+    assert datasource.execution_engine is None
