@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import tempfile
+import weakref
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -17,6 +18,14 @@ if TYPE_CHECKING:
 
 
 ArrowIPCCompression = Literal["lz4", "zstd"]
+
+
+def _close_ipc_source(source, path: Path, delete_on_close: bool) -> None:
+    with contextlib.suppress(Exception):
+        source.close()
+    if delete_on_close:
+        with contextlib.suppress(FileNotFoundError):
+            path.unlink()
 
 
 @dataclass(frozen=True)
@@ -53,6 +62,13 @@ class ArrowIPCReplay:
         self._stats = stats
         self._delete_on_close = delete_on_close
         self._closed = False
+        self._finalizer = weakref.finalize(
+            self,
+            _close_ipc_source,
+            source,
+            path,
+            delete_on_close,
+        )
 
     @classmethod
     def from_reader(
@@ -79,6 +95,7 @@ class ArrowIPCReplay:
         rows = 0
         record_batches = 0
         arrow_bytes = 0
+        source = None
         try:
             options = pa.ipc.IpcWriteOptions(compression=compression)
             with pa.OSFile(str(path), "wb") as sink:
@@ -106,7 +123,10 @@ class ArrowIPCReplay:
                 stats=stats,
                 delete_on_close=delete_on_close,
             )
-        except Exception:
+        except BaseException:
+            if source is not None:
+                with contextlib.suppress(Exception):
+                    source.close()
             with contextlib.suppress(FileNotFoundError):
                 path.unlink()
             raise
@@ -133,11 +153,8 @@ class ArrowIPCReplay:
             return
         self._table = None
         self._ipc_reader = None
-        self._source.close()
         self._source = None
-        if self._delete_on_close:
-            with contextlib.suppress(FileNotFoundError):
-                self._path.unlink()
+        self._finalizer()
         self._closed = True
 
     def __enter__(self) -> Self:

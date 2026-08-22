@@ -1,11 +1,23 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import contextlib
+import weakref
+from typing import TYPE_CHECKING, Iterable, Optional, Protocol
 
 from great_expectations.core.batch import BatchData
 
 if TYPE_CHECKING:
     import duckdb
+
+
+class _Closeable(Protocol):
+    def close(self) -> None: ...
+
+
+def _close_resources(resources: tuple[_Closeable, ...]) -> None:
+    for resource in reversed(resources):
+        with contextlib.suppress(Exception):
+            resource.close()
 
 
 class DuckDBBatchData(BatchData):
@@ -16,10 +28,33 @@ class DuckDBBatchData(BatchData):
     metric actually executes it.
     """
 
-    def __init__(self, execution_engine, relation: duckdb.DuckDBPyRelation) -> None:
+    def __init__(
+        self,
+        execution_engine,
+        relation: duckdb.DuckDBPyRelation,
+        *,
+        owned_resources: Iterable[_Closeable] = (),
+    ) -> None:
         super().__init__(execution_engine=execution_engine)
-        self._relation = relation
+        self._relation: Optional[duckdb.DuckDBPyRelation] = relation
+        self._owned_resources = tuple(owned_resources)
+        self._closed = False
+        self._finalizer = weakref.finalize(
+            self,
+            _close_resources,
+            self._owned_resources,
+        )
 
     @property
     def relation(self) -> duckdb.DuckDBPyRelation:
+        if self._closed or self._relation is None:
+            raise RuntimeError("DuckDB batch data is closed")  # noqa: TRY003 # FIXME CoP
         return self._relation
+
+    def close(self) -> None:
+        """Release temporary tables or IPC files owned by this batch."""
+        if self._closed:
+            return
+        self._relation = None
+        self._finalizer()
+        self._closed = True

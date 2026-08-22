@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import contextlib
 import datetime
 import logging
 import uuid
+import weakref
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, Tuple, cast
 
 import great_expectations.exceptions as gx_exceptions
@@ -18,6 +21,7 @@ from great_expectations.core.batch_spec import (
     RuntimeDataBatchSpec,
 )
 from great_expectations.core.id_dict import IDDict
+from great_expectations.execution_engine.arrow_replay import ArrowIPCReplay
 from great_expectations.execution_engine.duckdb_batch_data import DuckDBBatchData
 from great_expectations.execution_engine.duckdb_metric_compiler import DuckDBMetricCompiler
 from great_expectations.execution_engine.duckdb_sql_utils import (
@@ -61,6 +65,20 @@ _COMPARISON_OPERATOR_TO_SQL = {
 }
 
 
+class _TemporaryTable:
+    def __init__(self, connection: duckdb.DuckDBPyConnection, name: str) -> None:
+        self._connection = connection
+        self._name = name
+        self._closed = False
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        with contextlib.suppress(Exception):
+            self._connection.execute(f"DROP TABLE IF EXISTS {quote_ident(self._name)}")
+        self._closed = True
+
+
 class DuckDBExecutionEngine(ExecutionEngine):
     """An ExecutionEngine backed directly by the `duckdb` Python package.
 
@@ -73,7 +91,16 @@ class DuckDBExecutionEngine(ExecutionEngine):
     user-controlled values (column names, `in_set` members, regex patterns, etc.).
     """
 
-    def __init__(self, *args, connection_string: Optional[str] = None, **kwargs) -> None:
+    def __init__(
+        self,
+        *args,
+        connection_string: Optional[str] = None,
+        arrow_replay_directory: str | Path | None = None,
+        **kwargs,
+    ) -> None:
+        self._arrow_replay_directory = arrow_replay_directory
+        self._batch_resources: weakref.WeakSet[DuckDBBatchData] = weakref.WeakSet()
+        self._closed = False
         self._connection: duckdb.DuckDBPyConnection = duckdb.connect(
             connection_string or ":memory:"
         )
@@ -84,11 +111,46 @@ class DuckDBExecutionEngine(ExecutionEngine):
         return self._connection
 
     def close(self) -> None:
+        if self._closed:
+            return
+        for batch_data in list(self._batch_resources):
+            batch_data.close()
         self._connection.close()
+        self._closed = True
+
+    def evict_batch_data(self, batch_id: str) -> None:
+        """Evict one cached batch and deterministically release its owned resources."""
+        batch_data = self.batch_manager.remove_batch_data(batch_id)
+        if isinstance(batch_data, DuckDBBatchData):
+            batch_data.close()
+
+    def _track_batch_data(self, batch_data: DuckDBBatchData) -> DuckDBBatchData:
+        self._batch_resources.add(batch_data)
+        return batch_data
+
+    def _batch_data_from_runtime_data(self, batch_data: Any) -> DuckDBBatchData:
+        if pa and isinstance(batch_data, pa.RecordBatchReader):
+            replay = ArrowIPCReplay.from_reader(
+                batch_data,
+                directory=self._arrow_replay_directory,
+            )
+            try:
+                relation = replay.to_duckdb_relation(self.connection)
+            except Exception:
+                replay.close()
+                raise
+            return self._track_batch_data(
+                DuckDBBatchData(self, relation, owned_resources=(replay,))
+            )
+        return self._track_batch_data(
+            DuckDBBatchData(self, self._relation_from_runtime_data(batch_data))
+        )
 
     def _relation_from_runtime_data(self, batch_data: Any) -> duckdb.DuckDBPyRelation:
         """Converts supported in-memory batch data into a DuckDB relation.
 
+        A `pyarrow.RecordBatchReader` is first spooled to owned, memory-mapped Arrow
+        IPC by :meth:`_batch_data_from_runtime_data`, because it is one-shot.
         `duckdb.DuckDBPyRelation` is returned as-is. `pyarrow.Table`,
         `pyarrow.RecordBatch`, and `polars.DataFrame` are handed to DuckDB's Arrow
         interop (`connection.from_arrow`), which scans the underlying Arrow buffers
@@ -106,7 +168,8 @@ class DuckDBExecutionEngine(ExecutionEngine):
             return self.connection.from_df(batch_data)
         raise gx_exceptions.GreatExpectationsError(  # noqa: TRY003 # FIXME CoP
             "DuckDBExecutionEngine requires batch data that is a pandas DataFrame, a "
-            "pyarrow.Table, a pyarrow.RecordBatch, a polars.DataFrame, a "
+            "pyarrow.Table, a pyarrow.RecordBatch, a pyarrow.RecordBatchReader, a "
+            "polars.DataFrame, a "
             "duckdb.DuckDBPyRelation, or a "
             "DuckDBBatchData object."
         )
@@ -114,7 +177,12 @@ class DuckDBExecutionEngine(ExecutionEngine):
     @override
     def load_batch_data(self, batch_id: str, batch_data) -> None:
         if not isinstance(batch_data, DuckDBBatchData):
-            batch_data = DuckDBBatchData(self, self._relation_from_runtime_data(batch_data))
+            batch_data = self._batch_data_from_runtime_data(batch_data)
+        else:
+            self._track_batch_data(batch_data)
+        previous = self.batch_manager.batch_data_cache.get(batch_id)
+        if isinstance(previous, DuckDBBatchData) and previous is not batch_data:
+            previous.close()
         super().load_batch_data(batch_id=batch_id, batch_data=batch_data)
 
     @override
@@ -129,7 +197,6 @@ class DuckDBExecutionEngine(ExecutionEngine):
             }
         )
 
-        relation: duckdb.DuckDBPyRelation
         if isinstance(batch_spec, RuntimeDataBatchSpec):
             batch_data = batch_spec.batch_data
             if isinstance(batch_data, str):
@@ -138,14 +205,15 @@ class DuckDBExecutionEngine(ExecutionEngine):
                     "which is illegal. Please check your config."
                 )
             if isinstance(batch_data, DuckDBBatchData):
-                relation = batch_data.relation
+                typed_batch_data = self._track_batch_data(batch_data)
             else:
                 try:
-                    relation = self._relation_from_runtime_data(batch_data)
+                    typed_batch_data = self._batch_data_from_runtime_data(batch_data)
                 except gx_exceptions.GreatExpectationsError as e:
                     raise gx_exceptions.ExecutionEngineError(  # noqa: TRY003 # FIXME CoP
                         "RuntimeDataBatchSpec must provide a pandas DataFrame, pyarrow.Table, "
-                        "pyarrow.RecordBatch, polars.DataFrame, duckdb.DuckDBPyRelation, or "
+                        "pyarrow.RecordBatch, pyarrow.RecordBatchReader, polars.DataFrame, "
+                        "duckdb.DuckDBPyRelation, or "
                         "DuckDBBatchData object "
                         "for DuckDBExecutionEngine."
                     ) from e
@@ -173,13 +241,19 @@ class DuckDBExecutionEngine(ExecutionEngine):
                 f"CREATE TEMP TABLE {quote_ident(table_name)} AS SELECT * FROM scan_relation"
             )
             relation = self.connection.table(table_name)
+            typed_batch_data = self._track_batch_data(
+                DuckDBBatchData(
+                    execution_engine=self,
+                    relation=relation,
+                    owned_resources=(_TemporaryTable(self.connection, table_name),),
+                )
+            )
         else:
             raise gx_exceptions.BatchSpecError(  # noqa: TRY003 # FIXME CoP
                 "batch_spec must be of type RuntimeDataBatchSpec or PathBatchSpec for "
                 f"DuckDBExecutionEngine, not {batch_spec.__class__.__name__}"
             )
 
-        typed_batch_data = DuckDBBatchData(execution_engine=self, relation=relation)
         return typed_batch_data, batch_markers
 
     @override

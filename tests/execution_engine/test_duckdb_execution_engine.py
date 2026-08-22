@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import gc
+
 import duckdb
 import pandas as pd
 import pytest
@@ -125,6 +127,19 @@ def _make_polars_dataframe(data: dict):
     return pl.DataFrame(data)
 
 
+def _make_arrow_reader(data: dict):
+    table = pa.table(data)
+    return pa.RecordBatchReader.from_batches(table.schema, table.to_batches(max_chunksize=2))
+
+
+def _temporary_batch_tables(engine: DuckDBExecutionEngine) -> set[str]:
+    return {
+        name
+        for (name,) in engine.connection.execute("SHOW TABLES").fetchall()
+        if name.startswith("_gx_batch_")
+    }
+
+
 class TestZeroCopyIngest:
     """A batch created from an in-memory pyarrow.Table, pyarrow.RecordBatch,
     polars.DataFrame, or duckdb.DuckDBPyRelation should scan the caller's data directly
@@ -143,6 +158,81 @@ class TestZeroCopyIngest:
         batch_data = engine.batch_manager.active_batch_data
         assert isinstance(batch_data, DuckDBBatchData)
         assert batch_data.relation.fetchall() == EXPECTED_ROWS
+
+    def test_load_batch_data_from_record_batch_reader(self, sample_dict, tmp_path):
+        engine = DuckDBExecutionEngine(arrow_replay_directory=tmp_path)
+        engine.load_batch_data("batch1", _make_arrow_reader(sample_dict))
+        batch_data = engine.batch_manager.active_batch_data
+
+        assert isinstance(batch_data, DuckDBBatchData)
+        assert batch_data.relation.fetchall() == EXPECTED_ROWS
+        assert batch_data.relation.fetchall() == EXPECTED_ROWS
+        assert len(list(tmp_path.glob("gx-arrow-replay-*.arrow"))) == 1
+
+        engine.evict_batch_data("batch1")
+        assert list(tmp_path.glob("gx-arrow-replay-*.arrow")) == []
+
+    def test_path_batch_temporary_table_is_owned_by_batch(self, tmp_path):
+        from great_expectations.core.batch_spec import PathBatchSpec
+
+        csv_path = tmp_path / "owned.csv"
+        csv_path.write_text("a\n1\n2\n")
+        engine = DuckDBExecutionEngine()
+        batch_data, _ = engine.get_batch_data_and_markers(
+            PathBatchSpec(path=str(csv_path), reader_options={})
+        )
+
+        assert len(_temporary_batch_tables(engine)) == 1
+        batch_data.close()
+        assert _temporary_batch_tables(engine) == set()
+
+    def test_abandoned_path_batch_finalizer_drops_temporary_table(self, tmp_path):
+        from great_expectations.core.batch_spec import PathBatchSpec
+
+        csv_path = tmp_path / "abandoned.csv"
+        csv_path.write_text("a\n1\n2\n")
+        engine = DuckDBExecutionEngine()
+        batch_data, _ = engine.get_batch_data_and_markers(
+            PathBatchSpec(path=str(csv_path), reader_options={})
+        )
+
+        assert len(_temporary_batch_tables(engine)) == 1
+        del batch_data
+        gc.collect()
+        assert _temporary_batch_tables(engine) == set()
+
+    def test_replacing_and_evicting_batch_drops_owned_temporary_table(self, tmp_path):
+        from great_expectations.core.batch_spec import PathBatchSpec
+
+        csv_path = tmp_path / "replace.csv"
+        csv_path.write_text("a\n1\n2\n")
+        engine = DuckDBExecutionEngine()
+        first, _ = engine.get_batch_data_and_markers(
+            PathBatchSpec(path=str(csv_path), reader_options={})
+        )
+        engine.load_batch_data("batch", first)
+        second, _ = engine.get_batch_data_and_markers(
+            PathBatchSpec(path=str(csv_path), reader_options={})
+        )
+
+        assert len(_temporary_batch_tables(engine)) == 2
+        engine.load_batch_data("batch", second)
+        assert len(_temporary_batch_tables(engine)) == 1
+
+        engine.evict_batch_data("batch")
+        assert _temporary_batch_tables(engine) == set()
+        assert engine.batch_manager.active_batch_data is None
+
+    def test_engine_close_removes_reader_replay_artifact(self, sample_dict, tmp_path):
+        engine = DuckDBExecutionEngine(arrow_replay_directory=tmp_path)
+        batch_data, _ = engine.get_batch_data_and_markers(
+            RuntimeDataBatchSpec(batch_data=_make_arrow_reader(sample_dict))
+        )
+
+        assert batch_data.relation.fetchall() == EXPECTED_ROWS
+        assert len(list(tmp_path.glob("gx-arrow-replay-*.arrow"))) == 1
+        engine.close()
+        assert list(tmp_path.glob("gx-arrow-replay-*.arrow")) == []
 
     def test_load_batch_data_from_polars_dataframe(self, sample_dict):
         engine = DuckDBExecutionEngine()

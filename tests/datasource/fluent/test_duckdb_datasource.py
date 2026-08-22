@@ -181,6 +181,11 @@ def _make_polars_dataframe(data: dict):
     return pl.DataFrame(data)
 
 
+def _make_arrow_reader(data: dict):
+    table = pa.table(data)
+    return pa.RecordBatchReader.from_batches(table.schema, table.to_batches(max_chunksize=2))
+
+
 class TestDataFrameAsset:
     def test_add_dataframe_asset(self, duckdb_datasource: DuckDBDatasource):
         asset = duckdb_datasource.add_dataframe_asset(name="my_df")
@@ -209,6 +214,7 @@ class TestDataFrameAsset:
             pytest.param(pd.DataFrame, id="pandas"),
             pytest.param(pa.table, id="pyarrow"),
             pytest.param(pa.record_batch, id="pyarrow_record_batch"),
+            pytest.param(_make_arrow_reader, id="pyarrow_record_batch_reader"),
             pytest.param(_make_polars_dataframe, id="polars"),
             pytest.param(
                 lambda d: duckdb.connect(":memory:").from_arrow(pa.table(d)),
@@ -252,6 +258,20 @@ class TestDataFrameAsset:
         from_df_spy.assert_not_called()
         assert batch.data.relation.fetchall() == EXPECTED_ROWS
 
+    def test_arrow_reader_ingest_is_replayable_without_pandas(
+        self, duckdb_datasource: DuckDBDatasource, sample_data: dict, mocker
+    ):
+        from_df_spy = mocker.patch.object(duckdb.DuckDBPyConnection, "from_df")
+
+        asset = duckdb_datasource.add_dataframe_asset(name="arrow-reader")
+        batch = asset.get_batch(
+            asset.build_batch_request(options={"dataframe": _make_arrow_reader(sample_data)})
+        )
+
+        from_df_spy.assert_not_called()
+        assert batch.data.relation.fetchall() == EXPECTED_ROWS
+        assert batch.data.relation.fetchall() == EXPECTED_ROWS
+
     def test_polars_ingest_never_touches_pandas(
         self, duckdb_datasource: DuckDBDatasource, sample_data: dict, mocker
     ):
@@ -283,6 +303,7 @@ class TestValidateDataFrameAssetExpectations:
         [
             pytest.param(pa.table, id="pyarrow"),
             pytest.param(pa.record_batch, id="pyarrow_record_batch"),
+            pytest.param(_make_arrow_reader, id="pyarrow_record_batch_reader"),
         ],
     )
     def test_empty_arrow_batch_preserves_schema_and_validates_row_count(

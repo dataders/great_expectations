@@ -35,7 +35,16 @@ This is not a performance claim by assertion. The design creates a boundary at w
 
 ## Evidence from the spike
 
-An experimental vertical slice has already demonstrated:
+Evidence provenance matters because the Snowflake and DuckDB work currently live on separate
+local commits. Snowflake transport code is in local-only commit
+`a4efd0b882d7bccb3022630abaf0468a62d184f8` on branch
+`dataders/snowflake-arrow-record-batches`; that commit is not an ancestor of this RFC branch and
+has not been pushed to a reviewable remote. This RFC branch therefore does **not** claim a
+reviewable or currently reproducible credentialed Snowflake integration test. Until the commits
+are stacked or the Snowflake commit is published, reviewers should treat the following
+Snowflake-specific bullets as prototype observations, not branch-local evidence.
+
+The experimental vertical slice observed:
 
 - key-pair authentication to Snowflake;
 - Snowflake query execution through Ibis's native Snowflake backend and Python connector;
@@ -47,9 +56,17 @@ An experimental vertical slice has already demonstrated:
 - typed nullity, comparison, range, set-membership, regex, boolean, negation, and logical predicates used by DuckDB map metrics;
 - fused conditional-count queries plus unchanged unexpected values, indices, and query results driven by the same typed predicate tree.
 
-This verifies feasibility, not production readiness. It did not benchmark ADBC, establish broad expectation parity, or prove end-to-end zero-copy behavior.
+Branch-local evidence covers Arrow ingestion/replay, DuckDB execution, typed plan compilation,
+and metric parity tests. It does not cover Snowflake authentication or transport. This verifies
+feasibility, not production readiness. It did not benchmark ADBC, establish broad expectation
+parity, or prove end-to-end zero-copy behavior.
 
-The experiment also exposed an important lifecycle constraint: a `pyarrow.RecordBatchReader` is forward-only. A validation graph that issues multiple metric queries cannot blindly rescan the same reader. The prototype resolves this by materializing once into a DuckDB temporary table. This RFC makes that choice an explicit policy rather than a hidden engine detail.
+The experiment also exposed an important lifecycle constraint: a `pyarrow.RecordBatchReader` is
+forward-only. A validation graph that issues multiple metric queries cannot blindly rescan the
+same reader. The branch-local prototype serializes the stream once to an engine-owned Arrow IPC
+file and lets DuckDB repeatedly scan its memory-mapped buffers. Explicit batch eviction, batch
+close, and engine close remove the artifact; a defensive finalizer covers abandoned objects.
+This RFC makes replay policy and ownership explicit rather than a hidden engine detail.
 
 ## Decisions from spike review
 

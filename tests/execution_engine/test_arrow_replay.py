@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import gc
+import weakref
+
 import duckdb
 import pytest
 
@@ -50,3 +53,32 @@ def test_closed_replay_rejects_new_relations(tmp_path) -> None:
 
     with pytest.raises(RuntimeError, match="replay is closed"):
         replay.to_duckdb_relation(duckdb.connect())
+
+
+def test_abandoned_replay_finalizer_removes_artifact(tmp_path) -> None:
+    replay = ArrowIPCReplay.from_reader(_reader(), directory=tmp_path)
+    path = replay.path
+    replay_ref = weakref.ref(replay)
+
+    del replay
+    gc.collect()
+
+    assert replay_ref() is None
+    assert not path.exists()
+
+
+def test_interrupted_reader_removes_partial_artifact(tmp_path) -> None:
+    schema = pa.schema([("id", pa.int64())])
+
+    class InterruptedReader:
+        def __init__(self) -> None:
+            self.schema = schema
+
+        def __iter__(self):
+            yield pa.record_batch([[1, 2]], schema=schema)
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        ArrowIPCReplay.from_reader(InterruptedReader(), directory=tmp_path)
+
+    assert list(tmp_path.iterdir()) == []
