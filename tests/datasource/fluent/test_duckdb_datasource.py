@@ -200,9 +200,10 @@ class TestDataFrameAsset:
     @pytest.mark.parametrize(
         "make_data",
         [
-            pytest.param(lambda d: pd.DataFrame(d), id="pandas"),
-            pytest.param(lambda d: pa.table(d), id="pyarrow"),
-            pytest.param(lambda d: pl.DataFrame(d), id="polars"),
+            pytest.param(pd.DataFrame, id="pandas"),
+            pytest.param(pa.table, id="pyarrow"),
+            pytest.param(pa.record_batch, id="pyarrow_record_batch"),
+            pytest.param(pl.DataFrame, id="polars"),
             pytest.param(
                 lambda d: duckdb.connect(":memory:").from_arrow(pa.table(d)),
                 id="duckdb_relation",
@@ -227,6 +228,19 @@ class TestDataFrameAsset:
         asset = duckdb_datasource.add_dataframe_asset(name="arrow")
         batch = asset.get_batch(
             asset.build_batch_request(options={"dataframe": pa.table(sample_data)})
+        )
+
+        from_df_spy.assert_not_called()
+        assert batch.data.relation.fetchall() == EXPECTED_ROWS
+
+    def test_arrow_record_batch_ingest_never_touches_pandas(
+        self, duckdb_datasource: DuckDBDatasource, sample_data: dict, mocker
+    ):
+        from_df_spy = mocker.patch.object(duckdb.DuckDBPyConnection, "from_df")
+
+        asset = duckdb_datasource.add_dataframe_asset(name="arrow-record-batch")
+        batch = asset.get_batch(
+            asset.build_batch_request(options={"dataframe": pa.record_batch(sample_data)})
         )
 
         from_df_spy.assert_not_called()
@@ -261,8 +275,9 @@ class TestValidateDataFrameAssetExpectations:
     @pytest.mark.parametrize(
         "make_data",
         [
-            pytest.param(lambda d: pa.table(d), id="pyarrow"),
-            pytest.param(lambda d: pl.DataFrame(d), id="polars"),
+            pytest.param(pa.table, id="pyarrow"),
+            pytest.param(pa.record_batch, id="pyarrow_record_batch"),
+            pytest.param(pl.DataFrame, id="polars"),
             pytest.param(
                 lambda d: duckdb.connect(":memory:").from_arrow(pa.table(d)),
                 id="duckdb_relation",
@@ -286,8 +301,8 @@ class TestValidateDataFrameAssetExpectations:
     @pytest.mark.parametrize(
         "make_data",
         [
-            pytest.param(lambda d: pa.table(d), id="pyarrow"),
-            pytest.param(lambda d: pl.DataFrame(d), id="polars"),
+            pytest.param(pa.table, id="pyarrow"),
+            pytest.param(pl.DataFrame, id="polars"),
         ],
     )
     def test_not_be_null_matches_pandas_baseline(

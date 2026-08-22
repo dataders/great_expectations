@@ -30,12 +30,13 @@ if TYPE_CHECKING:
 def _is_in_memory_data(value: Any) -> bool:
     """True for the in-memory, columnar objects DuckDB can scan without a pandas
     round-trip: a duckdb.DuckDBPyRelation directly, or anything DuckDB reads via Arrow
-    (pyarrow.Table, polars.DataFrame). A pandas.DataFrame is also accepted, for parity
-    with other datasources, though DuckDB has to materialize that one via `from_df`.
+    (pyarrow.Table, pyarrow.RecordBatch, polars.DataFrame). A pandas.DataFrame is also
+    accepted, for parity with other datasources, though DuckDB has to materialize that
+    one via `from_df`.
     """
     return (
         (bool(duckdb) and isinstance(value, duckdb.DuckDBPyRelation))
-        or (bool(pa) and isinstance(value, pa.Table))
+        or (bool(pa) and isinstance(value, (pa.Table, pa.RecordBatch)))
         or (bool(pl) and isinstance(value, pl.DataFrame))
         or (bool(pd) and isinstance(value, pd.DataFrame))
     )
@@ -154,8 +155,9 @@ class _DuckDBDataAsset(DataAsset):
 class DataFrameAsset(_DuckDBDataAsset):
     """A DuckDB DataAsset backed by data already in memory.
 
-    Accepts a pandas.DataFrame, pyarrow.Table, polars.DataFrame, or duckdb.DuckDBPyRelation.
-    Everything but pandas.DataFrame is handed to DuckDB zero-copy, via its Arrow interop.
+    Accepts a pandas.DataFrame, pyarrow.Table, pyarrow.RecordBatch, polars.DataFrame,
+    or duckdb.DuckDBPyRelation. Everything but pandas.DataFrame is handed to DuckDB
+    zero-copy, via its Arrow interop.
     """
 
     type: Literal["dataframe"] = "dataframe"
@@ -174,8 +176,8 @@ class DataFrameAsset(_DuckDBDataAsset):
 
         Args:
             options: This should have 1 key, 'dataframe', whose value is the in-memory
-                data to validate (a pandas.DataFrame, pyarrow.Table, polars.DataFrame, or
-                duckdb.DuckDBPyRelation).
+                data to validate (a pandas.DataFrame, pyarrow.Table, pyarrow.RecordBatch,
+                polars.DataFrame, or duckdb.DuckDBPyRelation).
             batch_slice: This is not currently supported and must be None for this data asset.
             partitioner: This is not currently supported and must be None for this data asset.
 
@@ -201,7 +203,8 @@ class DataFrameAsset(_DuckDBDataAsset):
         if not _is_in_memory_data(options["dataframe"]):
             raise BuildBatchRequestError(
                 message="Cannot build batch request for dataframe asset without a pandas "
-                "DataFrame, pyarrow.Table, polars.DataFrame, or duckdb.DuckDBPyRelation"
+                "DataFrame, pyarrow.Table, pyarrow.RecordBatch, polars.DataFrame, or "
+                "duckdb.DuckDBPyRelation"
             )
 
         return BatchRequest(
@@ -222,8 +225,9 @@ class DataFrameAsset(_DuckDBDataAsset):
         ):
             raise gx_exceptions.InvalidBatchRequestError(  # noqa: TRY003 # FIXME CoP
                 "BatchRequest for a DuckDB DataFrameAsset must have a 'dataframe' option "
-                "whose value is a pandas.DataFrame, pyarrow.Table, polars.DataFrame, or "
-                f"duckdb.DuckDBPyRelation, but got:\n{pf(batch_request.dict())}\n"
+                "whose value is a pandas.DataFrame, pyarrow.Table, pyarrow.RecordBatch, "
+                f"polars.DataFrame, or duckdb.DuckDBPyRelation, but got:\n"
+                f"{pf(batch_request.dict())}\n"
             )
 
     @override
@@ -377,9 +381,9 @@ class DuckDBDatasource(Datasource):
     ) -> DataFrameAsset:
         """Adds a DataFrame asset to this datasource, for validating data already in memory.
 
-        DuckDB scans a pyarrow.Table, polars.DataFrame, or duckdb.DuckDBPyRelation passed to
-        this asset's batch directly, with no pandas round-trip. A pandas.DataFrame is also
-        accepted, for parity with other datasources.
+        DuckDB scans a pyarrow.Table, pyarrow.RecordBatch, polars.DataFrame, or
+        duckdb.DuckDBPyRelation passed to this asset's batch directly, with no pandas
+        round-trip. A pandas.DataFrame is also accepted, for parity with other datasources.
 
         Args:
             name: The name of this asset.

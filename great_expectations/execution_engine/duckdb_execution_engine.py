@@ -84,15 +84,16 @@ class DuckDBExecutionEngine(ExecutionEngine):
     def _relation_from_runtime_data(self, batch_data: Any) -> duckdb.DuckDBPyRelation:
         """Converts supported in-memory batch data into a DuckDB relation.
 
-        `duckdb.DuckDBPyRelation` is returned as-is. `pyarrow.Table` and `polars.DataFrame`
-        are handed to DuckDB's Arrow interop (`connection.from_arrow`), which scans the
-        underlying Arrow buffers directly rather than copying through pandas. Only a
-        `pandas.DataFrame` goes through `connection.from_df`, since that's the one format
-        DuckDB can't scan zero-copy.
+        `duckdb.DuckDBPyRelation` is returned as-is. `pyarrow.Table`,
+        `pyarrow.RecordBatch`, and `polars.DataFrame` are handed to DuckDB's Arrow
+        interop (`connection.from_arrow`), which scans the underlying Arrow buffers
+        directly rather than copying through pandas. Only a `pandas.DataFrame` goes
+        through `connection.from_df`, since that's the one format DuckDB can't scan
+        zero-copy.
         """
         if isinstance(batch_data, duckdb.DuckDBPyRelation):
             return batch_data
-        if pa and isinstance(batch_data, pa.Table):
+        if pa and isinstance(batch_data, (pa.Table, pa.RecordBatch)):
             return self.connection.from_arrow(batch_data)
         if pl and isinstance(batch_data, pl.DataFrame):
             return self.connection.from_arrow(batch_data)
@@ -100,7 +101,8 @@ class DuckDBExecutionEngine(ExecutionEngine):
             return self.connection.from_df(batch_data)
         raise gx_exceptions.GreatExpectationsError(  # noqa: TRY003 # FIXME CoP
             "DuckDBExecutionEngine requires batch data that is a pandas DataFrame, a "
-            "pyarrow.Table, a polars.DataFrame, a duckdb.DuckDBPyRelation, or a "
+            "pyarrow.Table, a pyarrow.RecordBatch, a polars.DataFrame, a "
+            "duckdb.DuckDBPyRelation, or a "
             "DuckDBBatchData object."
         )
 
@@ -138,7 +140,8 @@ class DuckDBExecutionEngine(ExecutionEngine):
                 except gx_exceptions.GreatExpectationsError as e:
                     raise gx_exceptions.ExecutionEngineError(  # noqa: TRY003 # FIXME CoP
                         "RuntimeDataBatchSpec must provide a pandas DataFrame, pyarrow.Table, "
-                        "polars.DataFrame, duckdb.DuckDBPyRelation, or DuckDBBatchData object "
+                        "pyarrow.RecordBatch, polars.DataFrame, duckdb.DuckDBPyRelation, or "
+                        "DuckDBBatchData object "
                         "for DuckDBExecutionEngine."
                     ) from e
             batch_spec.batch_data = "DuckDBRelation"

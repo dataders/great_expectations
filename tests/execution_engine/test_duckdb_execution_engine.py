@@ -120,13 +120,20 @@ EXPECTED_ROWS = [(1, "x"), (2, "y"), (3, None), (4, "z"), (10, "w")]
 
 
 class TestZeroCopyIngest:
-    """A batch created from an in-memory pyarrow.Table, polars.DataFrame, or
-    duckdb.DuckDBPyRelation should scan the caller's data directly through DuckDB's Arrow
-    interop, never materializing a pandas DataFrame along the way."""
+    """A batch created from an in-memory pyarrow.Table, pyarrow.RecordBatch,
+    polars.DataFrame, or duckdb.DuckDBPyRelation should scan the caller's data directly
+    through DuckDB's Arrow interop, never materializing a pandas DataFrame along the way."""
 
     def test_load_batch_data_from_pyarrow_table(self, sample_dict):
         engine = DuckDBExecutionEngine()
         engine.load_batch_data("batch1", pa.table(sample_dict))
+        batch_data = engine.batch_manager.active_batch_data
+        assert isinstance(batch_data, DuckDBBatchData)
+        assert batch_data.relation.fetchall() == EXPECTED_ROWS
+
+    def test_load_batch_data_from_pyarrow_record_batch(self, sample_dict):
+        engine = DuckDBExecutionEngine()
+        engine.load_batch_data("batch1", pa.record_batch(sample_dict))
         batch_data = engine.batch_manager.active_batch_data
         assert isinstance(batch_data, DuckDBBatchData)
         assert batch_data.relation.fetchall() == EXPECTED_ROWS
