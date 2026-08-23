@@ -24,6 +24,7 @@ from great_expectations.execution_engine.arrow_batch_source import (
     SourceCapabilities,
 )
 from great_expectations.execution_engine.duckdb_execution_engine import DuckDBExecutionEngine
+from great_expectations.execution_engine.duckdb_metric_compiler import DuckDBMetricCompiler
 from great_expectations.execution_engine.metric_execution_plan import PredicateExpression
 
 if TYPE_CHECKING:
@@ -82,7 +83,15 @@ class _DuckDBDataAsset(DataAsset):
 
     @override
     def get_batch_identifiers_list(self, batch_request: BatchRequest) -> List[dict]:
-        return [IDDict(batch_request.options)]
+        return [IDDict(self._metadata_options(batch_request.options))]
+
+    @staticmethod
+    def _metadata_options(options: BatchParameters) -> dict:
+        metadata_options = dict(options)
+        row_filter = metadata_options.get("row_filter")
+        if isinstance(row_filter, PredicateExpression):
+            metadata_options["row_filter"] = DuckDBMetricCompiler().compile_predicate(row_filter)
+        return metadata_options
 
     @override
     def build_batch_request(
@@ -159,12 +168,16 @@ class _DuckDBDataAsset(DataAsset):
         batch_spec = self._build_batch_spec(extraction)
         execution_engine: DuckDBExecutionEngine = self.datasource.get_execution_engine()
         data, markers = execution_engine.get_batch_data_and_markers(batch_spec=batch_spec)
+        if extraction.predicate is not None:
+            batch_spec["row_filter"] = DuckDBMetricCompiler().compile_predicate(
+                extraction.predicate
+            )
 
         batch_definition = LegacyBatchDefinition(
             datasource_name=self.datasource.name,
             data_connector_name=_DATA_CONNECTOR_NAME,
             data_asset_name=self.name,
-            batch_identifiers=IDDict(batch_request.options),
+            batch_identifiers=IDDict(self._metadata_options(batch_request.options)),
             batch_spec_passthrough=None,
         )
 

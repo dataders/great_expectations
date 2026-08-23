@@ -6,6 +6,7 @@ import pytest
 
 from great_expectations.compatibility import pydantic
 from great_expectations.compatibility.pyarrow import pyarrow as pa
+from great_expectations.core import ExpectationSuite
 from great_expectations.datasource.fluent.snowflake_adbc_datasource import (
     SnowflakeADBCDatasource,
     SnowflakeADBCQueryAsset,
@@ -19,6 +20,12 @@ from great_expectations.execution_engine.metric_execution_plan import (
     ComparisonOperator,
     ComparisonPredicate,
 )
+from great_expectations.expectations.core import (
+    ExpectColumnMeanToBeBetween,
+    ExpectColumnValuesToNotBeNull,
+    ExpectTableRowCountToEqual,
+)
+from great_expectations.expectations.row_conditions import Column
 
 if TYPE_CHECKING:
     from great_expectations.data_context import EphemeralDataContext
@@ -148,6 +155,66 @@ def test_table_asset_pushes_projection_and_typed_filter_to_snowflake(
 
     assert source.calls[-1] == (
         'SELECT "id", "value" FROM "analytics"."quality"."EVENTS" WHERE "value" >= 20',
+        None,
+        "gx_validation_snowflake_adbc_events",
+    )
+
+
+def test_context_plans_suite_projection_before_snowflake_extraction(
+    ephemeral_context_with_defaults: EphemeralDataContext,
+) -> None:
+    datasource = _datasource(arrow_replay_strategy="memory")
+    datasource._data_context = ephemeral_context_with_defaults
+    source = _Source()
+    datasource._arrow_source = source
+    ephemeral_context_with_defaults._datasources[datasource.name] = datasource
+    asset = datasource.add_table_asset(name="events", table_name="EVENTS")
+    suite = ExpectationSuite(
+        name="projected-suite",
+        expectations=[
+            ExpectTableRowCountToEqual(value=3),
+            ExpectColumnMeanToBeBetween(column="value", min_value=20, max_value=20),
+        ],
+    )
+
+    ephemeral_context_with_defaults.get_validator(
+        expectation_suite=suite,
+        batch_request=asset.build_batch_request(),
+    )
+
+    assert source.calls[-1] == (
+        'SELECT "value" FROM "analytics"."quality"."EVENTS"',
+        None,
+        "gx_validation_snowflake_adbc_events",
+    )
+
+
+def test_context_pushes_one_shared_suite_condition_to_snowflake(
+    ephemeral_context_with_defaults: EphemeralDataContext,
+) -> None:
+    datasource = _datasource(arrow_replay_strategy="memory")
+    datasource._data_context = ephemeral_context_with_defaults
+    source = _Source()
+    datasource._arrow_source = source
+    ephemeral_context_with_defaults._datasources[datasource.name] = datasource
+    asset = datasource.add_table_asset(name="events", table_name="EVENTS")
+    condition = Column("active") == True  # noqa: E712
+    suite = ExpectationSuite(
+        name="filtered-suite",
+        expectations=[
+            ExpectColumnMeanToBeBetween(column="value", min_value=20, row_condition=condition),
+            ExpectColumnValuesToNotBeNull(column="nullable", row_condition=condition),
+        ],
+    )
+
+    ephemeral_context_with_defaults.get_validator(
+        expectation_suite=suite,
+        batch_request=asset.build_batch_request(),
+    )
+
+    assert source.calls[-1] == (
+        'SELECT "value", "active", "nullable" '
+        'FROM "analytics"."quality"."EVENTS" WHERE "active" = TRUE',
         None,
         "gx_validation_snowflake_adbc_events",
     )

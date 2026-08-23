@@ -558,7 +558,7 @@ vertical slice. “Prototype complete” does not mean the production gates in P
 | 0: consolidation | Complete | Publish a reviewable RFC/PR stack |
 | 1: ADBC transport | Prototype complete | Cancellation, telemetry, platform matrix, browser-auth exercise |
 | 2: replay lifecycle | Complete | Larger-scale disk-pressure and platform qualification |
-| 3: typed plan | Initial subset complete | Suite-to-plan adapter and broader expectation coverage |
+| 3: typed plan | Initial subset and suite preflight complete | Broader expectation coverage |
 | 4: fusion | Initial aggregate subset complete | Grouped metrics and broader diagnostics |
 | 5: opt-in datasource | Prototype complete | Public API/schema/docs and acceptance gates |
 | 6: production readiness | Not complete | Benchmarks, packaging, security and correctness corpus |
@@ -609,6 +609,14 @@ replayed directly.
 - Define the typed expectation-domain, predicate, metric, and result-detail IR.
 - Adapt an initial expectation subset without constructing SQLAlchemy expressions.
 - Compile validation metrics to DuckDB SQL and safe extraction predicates to Snowflake SQL.
+
+The first suite preflight now runs before batch acquisition. For the typed expectation subset it
+derives the minimum required columns from domains, structured row conditions, column pairs, and
+unexpected-index evidence requests. A shared structured row condition is pushed to the source only
+when every Expectation has the identical condition; mixed conditions remain in DuckDB. Unknown,
+query-based, pass-through, or schema-sensitive Expectations fall back to all columns. This makes
+projection/filter pushdown automatic without ever treating an Expectation failure predicate as a
+source filter.
 
 ### Phase 4: query fusion
 

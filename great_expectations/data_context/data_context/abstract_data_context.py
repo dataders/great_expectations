@@ -83,6 +83,9 @@ from great_expectations.datasource.fluent.interfaces import (
 )
 from great_expectations.datasource.fluent.sources import DataSourceManager
 from great_expectations.exceptions.exceptions import DataContextError
+from great_expectations.execution_engine.suite_extraction_planner import (
+    plan_suite_projection,
+)
 from great_expectations.validator.validator import Validator
 
 if TYPE_CHECKING:
@@ -1036,7 +1039,7 @@ class AbstractDataContext(ConfigPeer, ABC):
 
         self._save_project_config()
 
-    def get_validator(  # noqa: PLR0913 # FIXME CoP
+    def get_validator(  # noqa: PLR0913, PLR0917 # FIXME CoP
         self,
         datasource_name: Optional[str] = None,
         data_connector_name: Optional[str] = None,
@@ -1125,6 +1128,18 @@ class AbstractDataContext(ConfigPeer, ABC):
             create_expectation_suite_with_name=create_expectation_suite_with_name,
             expectation_suite_id=expectation_suite_id,
         )
+        batch_request = self._apply_suite_projection_to_batch_request(
+            batch_request=batch_request,
+            expectation_suite=expectation_suite,
+        )
+        if batch_request_list is not None:
+            batch_request_list = [
+                self._apply_suite_projection_to_batch_request(
+                    batch_request=request,
+                    expectation_suite=expectation_suite,
+                )
+                for request in batch_request_list
+            ]
         batch_list = self._get_batch_list_from_inputs(
             datasource_name=datasource_name,
             data_connector_name=data_connector_name,
@@ -1155,7 +1170,41 @@ class AbstractDataContext(ConfigPeer, ABC):
             batch_list=batch_list,
         )
 
-    def _get_batch_list_from_inputs(  # noqa: PLR0913 # FIXME CoP
+    def _apply_suite_projection_to_batch_request(
+        self,
+        *,
+        batch_request: BatchRequestBase | FluentBatchRequest | None,
+        expectation_suite: ExpectationSuite | None,
+    ) -> BatchRequestBase | FluentBatchRequest | None:
+        from great_expectations.datasource.fluent.batch_request import (
+            BatchRequest as RuntimeFluentBatchRequest,
+        )
+
+        if not isinstance(batch_request, RuntimeFluentBatchRequest) or expectation_suite is None:
+            return batch_request
+        try:
+            datasource = self.data_sources.get(batch_request.datasource_name)
+            asset = datasource.get_asset(batch_request.data_asset_name)
+        except (KeyError, LookupError):
+            return batch_request
+        capabilities = getattr(asset, "pushdown_capabilities", None)
+        if capabilities is None or not capabilities.projection:
+            return batch_request
+
+        projection = plan_suite_projection(expectation_suite.expectation_configurations)
+        if not projection.pushdown_safe or not projection.columns:
+            return batch_request
+
+        planned_request = batch_request.copy(deep=True)
+        options = dict(planned_request.options)
+        explicit_columns = options.get("columns") or ()
+        options["columns"] = list(dict.fromkeys((*explicit_columns, *projection.columns)))
+        if projection.row_filter is not None and "row_filter" not in options:
+            options["row_filter"] = projection.row_filter
+        planned_request.options = options
+        return planned_request
+
+    def _get_batch_list_from_inputs(  # noqa: PLR0913, PLR0917 # FIXME CoP
         self,
         datasource_name: str | None,
         data_connector_name: str | None,
@@ -1330,7 +1379,7 @@ class AbstractDataContext(ConfigPeer, ABC):
 
         return validator
 
-    def get_last_batch(  # noqa: PLR0913 # FIXME CoP
+    def get_last_batch(  # noqa: PLR0913, PLR0917 # FIXME CoP
         self,
         datasource_name: Optional[str] = None,
         data_connector_name: Optional[str] = None,
@@ -1427,7 +1476,7 @@ class AbstractDataContext(ConfigPeer, ABC):
             **kwargs,
         )
 
-    def _get_last_batch(  # noqa: PLR0913 # FIXME CoP
+    def _get_last_batch(  # noqa: PLR0913, PLR0917 # FIXME CoP
         self,
         datasource_name: Optional[str] = None,
         data_connector_name: Optional[str] = None,
