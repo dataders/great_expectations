@@ -22,8 +22,15 @@ from great_expectations.core.batch_spec import (
 )
 from great_expectations.core.id_dict import IDDict
 from great_expectations.execution_engine.arrow_batch_source import ArrowQueryStream
-from great_expectations.execution_engine.arrow_replay import ArrowIPCReplay
-from great_expectations.execution_engine.duckdb_batch_data import DuckDBBatchData
+from great_expectations.execution_engine.arrow_replay import (
+    ArrowIPCReplay,
+    ArrowReplayLimitExceeded,
+    ArrowReplayLimits,
+)
+from great_expectations.execution_engine.duckdb_batch_data import (
+    DuckDBBatchData,
+    ReplayDiagnostics,
+)
 from great_expectations.execution_engine.duckdb_metric_compiler import DuckDBMetricCompiler
 from great_expectations.execution_engine.duckdb_sql_utils import (
     quote_ident,
@@ -111,10 +118,16 @@ class DuckDBExecutionEngine(ExecutionEngine):
         connection_string: Optional[str] = None,
         arrow_replay_directory: str | Path | None = None,
         arrow_replay_strategy: Literal["memory", "ipc", "duckdb"] = "ipc",
+        arrow_replay_max_arrow_bytes: int | None = None,
+        arrow_replay_min_free_disk_bytes: int = 0,
         **kwargs,
     ) -> None:
         self._arrow_replay_directory = arrow_replay_directory
         self._arrow_replay_strategy = arrow_replay_strategy
+        self._arrow_replay_limits = ArrowReplayLimits(
+            max_arrow_bytes=arrow_replay_max_arrow_bytes,
+            minimum_free_disk_bytes=arrow_replay_min_free_disk_bytes,
+        )
         self._batch_resources: weakref.WeakSet[DuckDBBatchData] = weakref.WeakSet()
         self._last_metric_plan_diagnostics: MetricPlanDiagnostics | None = None
         self._closed = False
@@ -165,28 +178,61 @@ class DuckDBExecutionEngine(ExecutionEngine):
     def _batch_data_from_record_batch_reader(self, reader: pa.RecordBatchReader) -> DuckDBBatchData:
         if self._arrow_replay_strategy == "memory":
             try:
-                table_resource = _ArrowTable(reader.read_all())
+                batches = list(self._iter_limited_batches(reader))
+                table_resource = _ArrowTable(pa.Table.from_batches(batches, schema=reader.schema))
             finally:
                 reader.close()
             relation = self.connection.from_arrow(table_resource.table)
             return self._track_batch_data(
-                DuckDBBatchData(self, relation, owned_resources=(table_resource,))
+                DuckDBBatchData(
+                    self,
+                    relation,
+                    owned_resources=(table_resource,),
+                    replay_diagnostics=ReplayDiagnostics(
+                        strategy="memory",
+                        rows=table_resource.table.num_rows,
+                        record_batches=len(batches),
+                        arrow_bytes=table_resource.table.nbytes,
+                    ),
+                )
             )
 
         if self._arrow_replay_strategy == "duckdb":
+            counters = {"rows": 0, "record_batches": 0, "arrow_bytes": 0}
             try:
-                scan_relation = self.connection.from_arrow(reader)  # noqa: F841 # FIXME CoP
-                table_name = f"_gx_batch_{uuid.uuid4().hex}"
-                self.connection.execute(
-                    f"CREATE TEMP TABLE {quote_ident(table_name)} AS SELECT * FROM scan_relation"
+                bounded_reader = pa.RecordBatchReader.from_batches(
+                    reader.schema,
+                    self._iter_limited_batches(reader, counters=counters),
                 )
+                scan_relation = self.connection.from_arrow(bounded_reader)  # FIXME CoP
+                table_name = f"_gx_batch_{uuid.uuid4().hex}"
+                try:
+                    materialize_sql = (
+                        f"CREATE TEMP TABLE {quote_ident(table_name)} "
+                        "AS SELECT * FROM scan_relation"
+                    )
+                    self.connection.execute(materialize_sql)
+                except duckdb.InvalidInputException as error:
+                    if "Arrow replay exceeded max_arrow_bytes" in str(error):
+                        raise ArrowReplayLimitExceeded(  # FIXME CoP
+                            str(error).split("Detail:", maxsplit=1)[0].strip()
+                        ) from error
+                    raise
             finally:
+                if "bounded_reader" in locals():
+                    bounded_reader.close()
                 reader.close()
             return self._track_batch_data(
                 DuckDBBatchData(
                     self,
                     self.connection.table(table_name),
                     owned_resources=(_TemporaryTable(self.connection, table_name),),
+                    replay_diagnostics=ReplayDiagnostics(
+                        strategy="duckdb",
+                        rows=counters["rows"],
+                        record_batches=counters["record_batches"],
+                        arrow_bytes=counters["arrow_bytes"],
+                    ),
                 )
             )
 
@@ -194,6 +240,7 @@ class DuckDBExecutionEngine(ExecutionEngine):
             replay = ArrowIPCReplay.from_reader(
                 reader,
                 directory=self._arrow_replay_directory,
+                limits=self._arrow_replay_limits,
             )
             try:
                 relation = replay.to_duckdb_relation(self.connection)
@@ -201,11 +248,45 @@ class DuckDBExecutionEngine(ExecutionEngine):
                 replay.close()
                 raise
             return self._track_batch_data(
-                DuckDBBatchData(self, relation, owned_resources=(replay,))
+                DuckDBBatchData(
+                    self,
+                    relation,
+                    owned_resources=(replay,),
+                    replay_diagnostics=ReplayDiagnostics(
+                        strategy="ipc",
+                        rows=replay.stats.rows,
+                        record_batches=replay.stats.record_batches,
+                        arrow_bytes=replay.stats.arrow_bytes,
+                        storage_bytes=replay.stats.file_bytes,
+                        artifact_path=str(replay.path),
+                    ),
+                )
             )
         raise ValueError(  # noqa: TRY003 # FIXME CoP
             f"Unsupported Arrow replay strategy: {self._arrow_replay_strategy}"
         )
+
+    def _iter_limited_batches(self, reader, *, counters: dict[str, int] | None = None):
+        counters = (
+            counters
+            if counters is not None
+            else {
+                "rows": 0,
+                "record_batches": 0,
+                "arrow_bytes": 0,
+            }
+        )
+        for batch in reader:
+            next_arrow_bytes = counters["arrow_bytes"] + batch.nbytes
+            limit = self._arrow_replay_limits.max_arrow_bytes
+            if limit is not None and next_arrow_bytes > limit:
+                raise ArrowReplayLimitExceeded(  # noqa: TRY003 # FIXME CoP
+                    f"Arrow replay exceeded max_arrow_bytes ({next_arrow_bytes} > {limit})"
+                )
+            counters["rows"] += batch.num_rows
+            counters["record_batches"] += 1
+            counters["arrow_bytes"] = next_arrow_bytes
+            yield batch
 
     def _relation_from_runtime_data(self, batch_data: Any) -> duckdb.DuckDBPyRelation:
         """Converts supported in-memory batch data into a DuckDB relation.

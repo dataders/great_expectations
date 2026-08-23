@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import shutil
 import tempfile
 import weakref
 from dataclasses import dataclass
@@ -20,12 +21,52 @@ if TYPE_CHECKING:
 ArrowIPCCompression = Literal["lz4", "zstd"]
 
 
-def _close_ipc_source(source, path: Path, delete_on_close: bool) -> None:
-    with contextlib.suppress(Exception):
+class ArrowReplayLimitExceeded(RuntimeError):
+    """Raised before replay is allowed to exhaust its configured local budget."""
+
+
+@dataclass(frozen=True)
+class ArrowReplayLimits:
+    max_arrow_bytes: int | None = None
+    minimum_free_disk_bytes: int = 0
+
+    def __post_init__(self) -> None:
+        if self.max_arrow_bytes is not None and self.max_arrow_bytes <= 0:
+            raise ValueError("max_arrow_bytes must be greater than zero")  # noqa: TRY003 # FIXME CoP
+        if self.minimum_free_disk_bytes < 0:
+            raise ValueError(  # noqa: TRY003 # FIXME CoP
+                "minimum_free_disk_bytes must not be negative"
+            )
+
+
+@dataclass
+class ArrowReplayLifecycle:
+    closed: bool = False
+    artifact_deleted: bool = False
+    cleanup_error: str | None = None
+
+
+def _close_ipc_source(
+    source,
+    path: Path,
+    delete_on_close: bool,
+    lifecycle: ArrowReplayLifecycle,
+) -> None:
+    cleanup_errors: list[str] = []
+    try:
         source.close()
+    except Exception as error:
+        cleanup_errors.append(str(error))
     if delete_on_close:
-        with contextlib.suppress(FileNotFoundError):
+        try:
             path.unlink()
+            lifecycle.artifact_deleted = True
+        except FileNotFoundError:
+            lifecycle.artifact_deleted = True
+        except Exception as error:
+            cleanup_errors.append(str(error))
+    lifecycle.cleanup_error = "; ".join(cleanup_errors) or None
+    lifecycle.closed = True
 
 
 @dataclass(frozen=True)
@@ -34,6 +75,24 @@ class ArrowIPCReplayStats:
     record_batches: int
     arrow_bytes: int
     file_bytes: int
+
+
+def _enforce_replay_limits(
+    limits: ArrowReplayLimits,
+    *,
+    next_arrow_bytes: int,
+    directory: Path,
+) -> None:
+    if limits.max_arrow_bytes is not None and next_arrow_bytes > limits.max_arrow_bytes:
+        raise ArrowReplayLimitExceeded(  # noqa: TRY003 # FIXME CoP
+            f"Arrow replay exceeded max_arrow_bytes ({next_arrow_bytes} > {limits.max_arrow_bytes})"
+        )
+    free_bytes = shutil.disk_usage(directory).free
+    if free_bytes < limits.minimum_free_disk_bytes:
+        raise ArrowReplayLimitExceeded(  # noqa: TRY003 # FIXME CoP
+            "Arrow replay disk free space fell below minimum_free_disk_bytes "
+            f"({free_bytes} < {limits.minimum_free_disk_bytes})"
+        )
 
 
 class ArrowIPCReplay:
@@ -62,12 +121,14 @@ class ArrowIPCReplay:
         self._stats = stats
         self._delete_on_close = delete_on_close
         self._closed = False
+        self._lifecycle = ArrowReplayLifecycle()
         self._finalizer = weakref.finalize(
             self,
             _close_ipc_source,
             source,
             path,
             delete_on_close,
+            self._lifecycle,
         )
 
     @classmethod
@@ -78,6 +139,7 @@ class ArrowIPCReplay:
         directory: str | Path | None = None,
         compression: ArrowIPCCompression | None = None,
         delete_on_close: bool = True,
+        limits: ArrowReplayLimits | None = None,
     ) -> ArrowIPCReplay:
         directory_path = Path(directory) if directory is not None else None
         if directory_path is not None:
@@ -91,6 +153,8 @@ class ArrowIPCReplay:
         )
         path = Path(temporary_file.name)
         temporary_file.close()
+        Path(path).chmod(0o600)
+        limits = limits or ArrowReplayLimits()
 
         rows = 0
         record_batches = 0
@@ -101,10 +165,16 @@ class ArrowIPCReplay:
             with pa.OSFile(str(path), "wb") as sink:
                 with pa.ipc.new_file(sink, reader.schema, options=options) as writer:
                     for batch in reader:
+                        next_arrow_bytes = arrow_bytes + batch.nbytes
+                        _enforce_replay_limits(
+                            limits,
+                            next_arrow_bytes=next_arrow_bytes,
+                            directory=path.parent,
+                        )
                         writer.write_batch(batch)
                         rows += batch.num_rows
                         record_batches += 1
-                        arrow_bytes += batch.nbytes
+                        arrow_bytes = next_arrow_bytes
 
             source = pa.memory_map(str(path), "r")
             ipc_reader = pa.ipc.open_file(source)
@@ -149,6 +219,10 @@ class ArrowIPCReplay:
     @property
     def stats(self) -> ArrowIPCReplayStats:
         return self._stats
+
+    @property
+    def lifecycle(self) -> ArrowReplayLifecycle:
+        return self._lifecycle
 
     def to_duckdb_relation(self, connection: duckdb.DuckDBPyConnection) -> duckdb.DuckDBPyRelation:
         return connection.from_arrow(self.table)

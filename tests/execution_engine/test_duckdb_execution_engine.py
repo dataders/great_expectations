@@ -11,7 +11,11 @@ from great_expectations.compatibility.polars import polars as pl
 from great_expectations.compatibility.pyarrow import pyarrow as pa
 from great_expectations.core.batch_spec import RuntimeDataBatchSpec
 from great_expectations.execution_engine import DuckDBExecutionEngine
-from great_expectations.execution_engine.duckdb_batch_data import DuckDBBatchData
+from great_expectations.execution_engine.arrow_replay import ArrowReplayLimitExceeded
+from great_expectations.execution_engine.duckdb_batch_data import (
+    DuckDBBatchData,
+    ReplayDiagnostics,
+)
 from great_expectations.expectations.row_conditions import Column
 from great_expectations.validator.metric_configuration import MetricConfiguration
 from great_expectations.validator.validation_graph import ValidationGraph
@@ -171,6 +175,69 @@ class TestZeroCopyIngest:
 
         engine.evict_batch_data("batch1")
         assert list(tmp_path.glob("gx-arrow-replay-*.arrow")) == []
+
+    @pytest.mark.parametrize("strategy", ["memory", "ipc", "duckdb"])
+    def test_reader_replay_exposes_lifecycle_diagnostics(self, sample_dict, tmp_path, strategy):
+        engine = DuckDBExecutionEngine(
+            arrow_replay_directory=tmp_path,
+            arrow_replay_strategy=strategy,
+        )
+        batch_data, _ = engine.get_batch_data_and_markers(
+            RuntimeDataBatchSpec(batch_data=_make_arrow_reader(sample_dict))
+        )
+
+        diagnostics = batch_data.replay_diagnostics
+        assert diagnostics is not None
+        assert diagnostics.strategy == strategy
+        assert diagnostics.rows == 5
+        assert diagnostics.record_batches == 3
+        assert diagnostics.arrow_bytes is not None
+        assert diagnostics.arrow_bytes > 0
+        if strategy == "ipc":
+            assert diagnostics.storage_bytes is not None
+            assert diagnostics.storage_bytes > 0
+            assert diagnostics.artifact_path is not None
+
+        batch_data.close()
+        assert diagnostics.closed
+        assert diagnostics.cleanup_succeeded
+
+    @pytest.mark.parametrize("strategy", ["memory", "ipc", "duckdb"])
+    def test_reader_replay_byte_limit_aborts_without_leaking_resources(
+        self, sample_dict, tmp_path, strategy
+    ):
+        engine = DuckDBExecutionEngine(
+            arrow_replay_directory=tmp_path,
+            arrow_replay_strategy=strategy,
+            arrow_replay_max_arrow_bytes=1,
+        )
+
+        with pytest.raises(ArrowReplayLimitExceeded, match="max_arrow_bytes"):
+            engine.get_batch_data_and_markers(
+                RuntimeDataBatchSpec(batch_data=_make_arrow_reader(sample_dict))
+            )
+
+        assert list(tmp_path.glob("gx-arrow-replay-*.arrow")) == []
+        assert _temporary_batch_tables(engine) == set()
+
+    def test_replay_diagnostics_report_cleanup_failure(self, sample_dict):
+        class FailingResource:
+            def close(self) -> None:
+                raise RuntimeError("cleanup failed")
+
+        engine = DuckDBExecutionEngine()
+        diagnostics = ReplayDiagnostics(strategy="test")
+        batch_data = DuckDBBatchData(
+            engine,
+            engine.connection.from_arrow(pa.table(sample_dict)),
+            owned_resources=(FailingResource(),),
+            replay_diagnostics=diagnostics,
+        )
+
+        batch_data.close()
+
+        assert diagnostics.closed
+        assert diagnostics.cleanup_succeeded is False
 
     def test_path_batch_temporary_table_is_owned_by_batch(self, tmp_path):
         from great_expectations.core.batch_spec import PathBatchSpec
