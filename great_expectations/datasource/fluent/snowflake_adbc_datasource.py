@@ -25,10 +25,18 @@ from great_expectations.datasource.fluent.interfaces import (
     TestConnectionError,
 )
 from great_expectations.exceptions.exceptions import BuildBatchRequestError
+from great_expectations.execution_engine.arrow_batch_source import (
+    ExtractionRequest,
+    SourceCapabilities,
+)
 from great_expectations.execution_engine.duckdb_execution_engine import DuckDBExecutionEngine
+from great_expectations.execution_engine.metric_execution_plan import PredicateExpression
 from great_expectations.execution_engine.snowflake_adbc import (
     SnowflakeADBCArrowBatchSource,
     SnowflakeADBCConfig,
+)
+from great_expectations.execution_engine.snowflake_metric_compiler import (
+    SnowflakeMetricCompiler,
 )
 
 if TYPE_CHECKING:
@@ -42,12 +50,35 @@ def _quote_snowflake_identifier(identifier: str) -> str:
 
 
 class _SnowflakeADBCAsset(DataAsset):
+    pushdown_capabilities: ClassVar[SourceCapabilities] = SourceCapabilities(
+        projection=True,
+        filtering=True,
+    )
+
     @property
     def _snowflake_adbc_datasource(self) -> SnowflakeADBCDatasource:
         return cast("SnowflakeADBCDatasource", self.datasource)
 
-    def _query(self, *, limit: int | None = None) -> str:
+    def _query(
+        self,
+        *,
+        extraction: ExtractionRequest | None = None,
+        limit: int | None = None,
+    ) -> str:
         raise NotImplementedError
+
+    @staticmethod
+    def _extraction_from_options(options: BatchParameters | None) -> ExtractionRequest:
+        options = options or {}
+        columns = options.get("columns") or ()
+        predicate = options.get("row_filter")
+        if not isinstance(columns, (list, tuple)) or any(
+            not isinstance(column, str) for column in columns
+        ):
+            raise BuildBatchRequestError(message="columns must be a list or tuple of names.")
+        if predicate is not None and not isinstance(predicate, PredicateExpression):
+            raise BuildBatchRequestError(message="row_filter must be a typed PredicateExpression.")
+        return ExtractionRequest(columns=tuple(columns), predicate=predicate)
 
     @override
     def test_connection(self) -> None:
@@ -67,7 +98,7 @@ class _SnowflakeADBCAsset(DataAsset):
     def get_batch_parameters_keys(
         self, partitioner: Optional[ColumnPartitioner] = None
     ) -> tuple[str, ...]:
-        return tuple()
+        return ("columns", "row_filter")
 
     @override
     def get_batch_identifiers_list(self, batch_request: BatchRequest) -> List[dict]:
@@ -80,10 +111,12 @@ class _SnowflakeADBCAsset(DataAsset):
         batch_slice: Optional[BatchSlice] = None,
         partitioner: Optional[ColumnPartitioner] = None,
     ) -> BatchRequest:
-        if options:
+        unknown_options = set(options or {}) - set(self.get_batch_parameters_keys())
+        if unknown_options:
             raise BuildBatchRequestError(
-                message="options is not currently supported and must be None or {}."
+                message=f"unsupported batch options: {sorted(unknown_options)}"
             )
+        self._extraction_from_options(options)
         if batch_slice is not None:
             raise BuildBatchRequestError(
                 message="batch_slice is not currently supported and must be None."
@@ -95,7 +128,7 @@ class _SnowflakeADBCAsset(DataAsset):
         return BatchRequest(
             datasource_name=self.datasource.name,
             data_asset_name=self.name,
-            options={},
+            options=options or {},
         )
 
     @override
@@ -103,7 +136,6 @@ class _SnowflakeADBCAsset(DataAsset):
         if not (
             batch_request.datasource_name == self.datasource.name
             and batch_request.data_asset_name == self.name
-            and not batch_request.options
         ):
             expected = BatchRequest(
                 datasource_name=self.datasource.name,
@@ -115,13 +147,16 @@ class _SnowflakeADBCAsset(DataAsset):
                 f"{pf(expected.dict())}\n"
                 f"but actually has form:\n{pf(batch_request.dict())}\n"
             )
+        self._extraction_from_options(batch_request.options)
 
     @override
     def get_batch(self, batch_request: BatchRequest) -> Batch:
         self._validate_batch_request(batch_request)
         datasource = self._snowflake_adbc_datasource
+        extraction = self._extraction_from_options(batch_request.options)
+        self.pushdown_capabilities.require(extraction)
         stream = datasource.get_arrow_source().execute(
-            self._query(),
+            self._query(extraction=extraction),
             query_tag=f"gx_validation_{datasource.name}_{self.name}",
         )
         batch_spec = RuntimeDataBatchSpec(batch_data=stream)
@@ -158,7 +193,12 @@ class SnowflakeADBCTableAsset(_SnowflakeADBCAsset):
     schema_: Optional[str] = pydantic.Field(None, alias="schema")
 
     @override
-    def _query(self, *, limit: int | None = None) -> str:
+    def _query(
+        self,
+        *,
+        extraction: ExtractionRequest | None = None,
+        limit: int | None = None,
+    ) -> str:
         datasource = self._snowflake_adbc_datasource
         parts = (
             self.database or str(datasource.database),
@@ -166,8 +206,20 @@ class SnowflakeADBCTableAsset(_SnowflakeADBCAsset):
             self.table_name,
         )
         qualified_name = ".".join(_quote_snowflake_identifier(part) for part in parts)
-        limit_clause = f" LIMIT {limit}" if limit is not None else ""
-        return f"SELECT * FROM {qualified_name}{limit_clause}"
+        extraction = extraction or ExtractionRequest(limit=limit)
+        projection = (
+            ", ".join(_quote_snowflake_identifier(column) for column in extraction.columns)
+            if extraction.columns
+            else "*"
+        )
+        where_clause = ""
+        if extraction.predicate is not None:
+            where_clause = " WHERE " + SnowflakeMetricCompiler().compile_predicate(
+                extraction.predicate
+            )
+        effective_limit = extraction.limit if extraction.limit is not None else limit
+        limit_clause = f" LIMIT {effective_limit}" if effective_limit is not None else ""
+        return f"SELECT {projection} FROM {qualified_name}{where_clause}{limit_clause}"
 
 
 class SnowflakeADBCQueryAsset(_SnowflakeADBCAsset):
@@ -181,10 +233,29 @@ class SnowflakeADBCQueryAsset(_SnowflakeADBCAsset):
         return value
 
     @override
-    def _query(self, *, limit: int | None = None) -> str:
-        if limit is None:
+    def _query(
+        self,
+        *,
+        extraction: ExtractionRequest | None = None,
+        limit: int | None = None,
+    ) -> str:
+        extraction = extraction or ExtractionRequest(limit=limit)
+        if not extraction.columns and extraction.predicate is None and extraction.limit is None:
             return self.query
-        return f"SELECT * FROM ({self.query.rstrip().rstrip(';')}) AS gx_asset LIMIT {limit}"
+        projection = (
+            ", ".join(_quote_snowflake_identifier(column) for column in extraction.columns)
+            if extraction.columns
+            else "*"
+        )
+        where_clause = ""
+        if extraction.predicate is not None:
+            where_clause = " WHERE " + SnowflakeMetricCompiler().compile_predicate(
+                extraction.predicate
+            )
+        effective_limit = extraction.limit if extraction.limit is not None else limit
+        limit_clause = f" LIMIT {effective_limit}" if effective_limit is not None else ""
+        query = self.query.rstrip().rstrip(";")
+        return f"SELECT {projection} FROM ({query}) AS gx_asset{where_clause}{limit_clause}"
 
 
 @public_api

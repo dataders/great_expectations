@@ -19,7 +19,12 @@ from great_expectations.datasource.fluent.batch_identifier_util import make_batc
 from great_expectations.datasource.fluent.constants import _DATA_CONNECTOR_NAME
 from great_expectations.datasource.fluent.interfaces import Batch, DataAsset, Datasource
 from great_expectations.exceptions.exceptions import BuildBatchRequestError
+from great_expectations.execution_engine.arrow_batch_source import (
+    ExtractionRequest,
+    SourceCapabilities,
+)
 from great_expectations.execution_engine.duckdb_execution_engine import DuckDBExecutionEngine
+from great_expectations.execution_engine.metric_execution_plan import PredicateExpression
 
 if TYPE_CHECKING:
     from great_expectations.core.partitioners import ColumnPartitioner
@@ -46,6 +51,11 @@ def _is_in_memory_data(value: Any) -> bool:
 class _DuckDBDataAsset(DataAsset):
     """A DuckDB DataAsset is a whole-file DataAsset: each Batch is the entire file."""
 
+    pushdown_capabilities: ClassVar[SourceCapabilities] = SourceCapabilities(
+        projection=True,
+        filtering=True,
+    )
+
     @override
     def test_connection(self) -> None: ...
 
@@ -53,7 +63,22 @@ class _DuckDBDataAsset(DataAsset):
     def get_batch_parameters_keys(
         self, partitioner: Optional[ColumnPartitioner] = None
     ) -> tuple[str, ...]:
-        return tuple()
+        return ("columns", "row_filter")
+
+    @staticmethod
+    def _extraction_from_options(options: BatchParameters | None) -> ExtractionRequest:
+        options = options or {}
+        columns = options.get("columns", ())
+        row_filter = options.get("row_filter")
+        if not isinstance(columns, (list, tuple)) or not all(
+            isinstance(column, str) for column in columns
+        ):
+            raise BuildBatchRequestError(message="'columns' must be a list or tuple of strings.")
+        if row_filter is not None and not isinstance(row_filter, PredicateExpression):
+            raise BuildBatchRequestError(
+                message="'row_filter' must be a typed PredicateExpression."
+            )
+        return ExtractionRequest(columns=tuple(columns), predicate=row_filter)
 
     @override
     def get_batch_identifiers_list(self, batch_request: BatchRequest) -> List[dict]:
@@ -69,7 +94,8 @@ class _DuckDBDataAsset(DataAsset):
         """A batch request that can be used to obtain batches for this DataAsset.
 
         Args:
-            options: This is not currently supported and must be {}/None for this data asset.
+            options: Optional source projection and filter. ``columns`` is a list of
+                column names and ``row_filter`` is a typed PredicateExpression.
             batch_slice: This is not currently supported and must be None for this data asset.
             partitioner: This is not currently supported and must be None for this data asset.
 
@@ -77,11 +103,14 @@ class _DuckDBDataAsset(DataAsset):
             A BatchRequest object that can be used to obtain a batch from an Asset by calling
             the get_batch method.
         """
-        if options:
+        options = options or {}
+        unsupported_options = set(options) - {"columns", "row_filter"}
+        if unsupported_options:
             raise BuildBatchRequestError(
-                message="options is not currently supported for this DataAsset "
-                "and must be None or {}."
+                message=f"Unsupported batch options: {sorted(unsupported_options)}."
             )
+        extraction = self._extraction_from_options(options)
+        self.pushdown_capabilities.require(extraction)
         if batch_slice is not None:
             raise BuildBatchRequestError(
                 message="batch_slice is not currently supported for this DataAsset "
@@ -96,7 +125,7 @@ class _DuckDBDataAsset(DataAsset):
         return BatchRequest(
             datasource_name=self.datasource.name,
             data_asset_name=self.name,
-            options={},
+            options=options,
         )
 
     @override
@@ -104,7 +133,7 @@ class _DuckDBDataAsset(DataAsset):
         if not (
             batch_request.datasource_name == self.datasource.name
             and batch_request.data_asset_name == self.name
-            and not batch_request.options
+            and not (set(batch_request.options) - {"columns", "row_filter"})
         ):
             expect_batch_request_form = BatchRequest(
                 datasource_name=self.datasource.name,
@@ -116,15 +145,18 @@ class _DuckDBDataAsset(DataAsset):
                 f"{pf(expect_batch_request_form.dict())}\n"
                 f"but actually has form:\n{pf(batch_request.dict())}\n"
             )
+        extraction = self._extraction_from_options(batch_request.options)
+        self.pushdown_capabilities.require(extraction)
 
-    def _build_batch_spec(self) -> PathBatchSpec:
+    def _build_batch_spec(self, extraction: ExtractionRequest) -> PathBatchSpec:
         raise NotImplementedError
 
     @override
     def get_batch(self, batch_request: BatchRequest) -> Batch:
         self._validate_batch_request(batch_request)
 
-        batch_spec = self._build_batch_spec()
+        extraction = self._extraction_from_options(batch_request.options)
+        batch_spec = self._build_batch_spec(extraction)
         execution_engine: DuckDBExecutionEngine = self.datasource.get_execution_engine()
         data, markers = execution_engine.get_batch_data_and_markers(batch_spec=batch_spec)
 
@@ -165,6 +197,12 @@ class DataFrameAsset(_DuckDBDataAsset):
 
     class Config:
         extra = pydantic.Extra.forbid
+
+    @override
+    def get_batch_parameters_keys(
+        self, partitioner: Optional[ColumnPartitioner] = None
+    ) -> tuple[str, ...]:
+        return ("dataframe",)
 
     @override
     def build_batch_request(
@@ -275,11 +313,13 @@ class CSVAsset(_DuckDBDataAsset):
     reader_options: Dict = pydantic.Field(default_factory=dict)
 
     @override
-    def _build_batch_spec(self) -> PathBatchSpec:
+    def _build_batch_spec(self, extraction: ExtractionRequest) -> PathBatchSpec:
         return PathBatchSpec(
             path=self.path,
             reader_method="read_csv",
             reader_options=dict(self.reader_options),
+            projection=extraction.columns,
+            row_filter=extraction.predicate,
         )
 
 
@@ -289,11 +329,13 @@ class ParquetAsset(_DuckDBDataAsset):
     reader_options: Dict = pydantic.Field(default_factory=dict)
 
     @override
-    def _build_batch_spec(self) -> PathBatchSpec:
+    def _build_batch_spec(self, extraction: ExtractionRequest) -> PathBatchSpec:
         return PathBatchSpec(
             path=self.path,
             reader_method="read_parquet",
             reader_options=dict(self.reader_options),
+            projection=extraction.columns,
+            row_filter=extraction.predicate,
         )
 
 

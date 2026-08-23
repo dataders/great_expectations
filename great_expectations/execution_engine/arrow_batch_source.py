@@ -11,6 +11,38 @@ if TYPE_CHECKING:
     from typing_extensions import Self
 
     from great_expectations.compatibility.pyarrow import pyarrow as pa
+    from great_expectations.execution_engine.metric_execution_plan import PredicateExpression
+
+
+@dataclass(frozen=True)
+class SourceCapabilities:
+    """Pushdowns supported by an Arrow-producing source."""
+
+    projection: bool = False
+    filtering: bool = False
+
+    def require(self, request: ExtractionRequest) -> None:
+        if request.columns and not self.projection:
+            raise NotImplementedError("source does not support projection pushdown")
+        if request.predicate is not None and not self.filtering:
+            raise NotImplementedError("source does not support filter pushdown")
+
+
+@dataclass(frozen=True)
+class ExtractionRequest:
+    """Columns and rows required from a source before DuckDB execution."""
+
+    columns: tuple[str, ...] = ()
+    predicate: PredicateExpression | None = None
+    limit: int | None = None
+
+    def __post_init__(self) -> None:
+        if any(not column for column in self.columns):
+            raise ValueError("projection columns must not be empty")  # noqa: TRY003 # FIXME CoP
+        if len(self.columns) != len(set(self.columns)):
+            raise ValueError("projection columns must be unique")  # noqa: TRY003 # FIXME CoP
+        if self.limit is not None and self.limit <= 0:
+            raise ValueError("extraction limit must be greater than zero")  # noqa: TRY003 # FIXME CoP
 
 
 @dataclass(frozen=True)

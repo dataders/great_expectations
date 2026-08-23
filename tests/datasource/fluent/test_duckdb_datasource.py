@@ -15,6 +15,11 @@ from great_expectations.datasource.fluent.duckdb_datasource import (
 )
 from great_expectations.exceptions.exceptions import BuildBatchRequestError
 from great_expectations.execution_engine.duckdb_batch_data import DuckDBBatchData
+from great_expectations.execution_engine.metric_execution_plan import (
+    ColumnReference,
+    ComparisonOperator,
+    ComparisonPredicate,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -71,6 +76,53 @@ def test_build_batch_request_rejects_options(duckdb_datasource: DuckDBDatasource
     asset = duckdb_datasource.add_csv_asset(name="my_csv", path=csv_path)
     with pytest.raises(BuildBatchRequestError):
         asset.build_batch_request(options={"unsupported": "value"})
+
+
+def test_csv_projection_and_filter_are_applied_before_materialization(
+    duckdb_datasource: DuckDBDatasource, csv_path: str
+) -> None:
+    asset = duckdb_datasource.add_csv_asset(name="projected", path=csv_path)
+    request = asset.build_batch_request(
+        options={
+            "columns": ["a"],
+            "row_filter": ComparisonPredicate(
+                ColumnReference("a"), ComparisonOperator.GREATER_THAN, 2
+            ),
+        }
+    )
+
+    batch = asset.get_batch(request)
+
+    assert batch.batch_spec["projection"] == ("a",)
+    assert batch.data.relation.columns == ["a"]
+    assert batch.data.relation.fetchall() == [(3,), (4,), (10,)]
+
+
+def test_parquet_projection_and_filter_are_applied_before_materialization(
+    duckdb_datasource: DuckDBDatasource, tmp_path
+) -> None:
+    path = tmp_path / "data.parquet"
+    connection = duckdb.connect(":memory:")
+    try:
+        connection.from_arrow(pa.table({"a": [1, 2, 3], "unused": ["x", "y", "z"]})).write_parquet(
+            str(path)
+        )
+    finally:
+        connection.close()
+    asset = duckdb_datasource.add_parquet_asset(name="projected", path=str(path))
+    request = asset.build_batch_request(
+        options={
+            "columns": ["a"],
+            "row_filter": ComparisonPredicate(
+                ColumnReference("a"), ComparisonOperator.GREATER_THAN, 1
+            ),
+        }
+    )
+
+    batch = asset.get_batch(request)
+
+    assert batch.data.relation.columns == ["a"]
+    assert batch.data.relation.fetchall() == [(2,), (3,)]
 
 
 class TestExpectationsAgainstDuckDBCSV:

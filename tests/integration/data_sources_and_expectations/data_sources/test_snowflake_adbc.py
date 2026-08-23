@@ -17,6 +17,7 @@ from great_expectations.execution_engine.metric_execution_plan import (
     ColumnComparisonPredicate,
     ColumnReference,
     ComparisonOperator,
+    ComparisonPredicate,
     ConditionalCountMetricExpression,
 )
 from great_expectations.execution_engine.snowflake_metric_compiler import (
@@ -130,16 +131,27 @@ def test_live_snowflake_adbc_stream_is_validated_by_duckdb(tmp_path) -> None:
             name="arrow_values",
             query=("SELECT column1 AS id, column2 AS value FROM VALUES (1, 10), (2, 20), (3, 30)"),
         )
-        validator = context.get_validator(batch_request=asset.build_batch_request())
+        validator = context.get_validator(
+            batch_request=asset.build_batch_request(
+                options={
+                    "columns": ["ID", "VALUE"],
+                    "row_filter": ComparisonPredicate(
+                        ColumnReference("VALUE"),
+                        ComparisonOperator.GREATER_THAN_OR_EQUAL,
+                        20,
+                    ),
+                }
+            )
+        )
 
-        row_count = validator.expect_table_row_count_to_equal(3)
+        row_count = validator.expect_table_row_count_to_equal(2)
         mean = validator.expect_column_mean_to_be_between(
-            column="VALUE", min_value=20, max_value=20
+            column="VALUE", min_value=25, max_value=25
         )
 
         assert row_count.success
         assert mean.success
-        assert mean.result["observed_value"] == 20.0
+        assert mean.result["observed_value"] == 25.0
 
         compiler = SnowflakeMetricCompiler()
         expressions = (

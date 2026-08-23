@@ -13,6 +13,7 @@ from great_expectations.execution_engine.metric_execution_plan import (
     BooleanPredicate,
     ColumnComparisonPredicate,
     ComparisonPredicate,
+    CompilerCapabilities,
     ConditionalCountMetricExpression,
     InSetPredicate,
     MetricExpression,
@@ -27,6 +28,25 @@ from great_expectations.execution_engine.metric_execution_plan import (
 class DuckDBMetricCompiler:
     """Compile engine-neutral metric expressions into DuckDB aggregate SQL."""
 
+    capabilities = CompilerCapabilities(
+        name="duckdb",
+        aggregate_functions=frozenset(AggregateFunction),
+        predicate_nodes=frozenset(
+            {
+                "BooleanPredicate",
+                "NullPredicate",
+                "ComparisonPredicate",
+                "ColumnComparisonPredicate",
+                "BetweenPredicate",
+                "InSetPredicate",
+                "RegexPredicate",
+                "NotPredicate",
+                "AndPredicate",
+                "OrPredicate",
+            }
+        ),
+    )
+
     _FUNCTION_NAMES = {
         AggregateFunction.COUNT: "COUNT",
         AggregateFunction.MIN: "MIN",
@@ -38,6 +58,7 @@ class DuckDBMetricCompiler:
     }
 
     def compile(self, expression: MetricExpression) -> str:
+        self.capabilities.require(expression)
         if isinstance(expression, AggregateMetricExpression):
             return self._compile_aggregate(expression)
         if isinstance(expression, ConditionalCountMetricExpression):

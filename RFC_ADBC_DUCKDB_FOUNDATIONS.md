@@ -1,22 +1,54 @@
 # RFC: Columnar validation foundations with ADBC, Arrow, and DuckDB
 
-- **Status:** Draft for discussion
+- **Status:** Phase 1 prototype complete; draft for discussion
 - **Target:** Great Expectations Core
-- **Scope:** New transport and execution foundations; additive migration
+- **Scope:** Snowflake and local files as sources; DuckDB as the vNext execution engine
 - **RFC required because:** this proposes a new execution engine, new datasource transport boundary, and cross-cutting architectural changes
 
 ## Summary
 
-Great Expectations (GX) should add a columnar validation path built around four separable contracts:
+Great Expectations (GX) should build a focused columnar validation path around four separable contracts:
 
 1. a typed validation plan that captures expectation semantics;
 2. a transport-neutral `ArrowBatchSource` implemented first with ADBC;
 3. a replayable Arrow batch that can remain in memory, use memory-mapped Arrow IPC, or materialize in DuckDB;
-4. a DuckDB execution engine for local vectorized metrics and unexpected-row queries.
+4. a DuckDB execution engine for all vNext metric and unexpected-row evaluation.
+
+The initial product scope is intentionally narrow: Snowflake table/query assets, local CSV and
+Parquet files, and in-memory Arrow-compatible data. Snowflake performs only safe extraction
+projection and row-filter pushdown; DuckDB remains the execution engine for validation semantics.
+Ibis, DataFusion, Substrait, pandas execution, additional database backends, and a generic remote
+metric engine are not Phase 1 dependencies.
 
 This proposal does **not** claim that SQLAlchemy is inherently row-wise. SQLAlchemy is a SQL toolkit and DBAPI abstraction. It can execute highly efficient warehouse-side aggregate SQL, and a dialect could expose a columnar result path. Row-oriented overhead usually appears when conventional Python DBAPI cursors return `Row` objects through `fetchone`, `fetchmany`, or `fetchall`, or when results are converted into pandas. The architectural limitation is that GX has no first-class, reusable columnar transport contract independent of SQLAlchemy and pandas.
 
-The proposal therefore adds an Arrow-native path without deleting the mature SQLAlchemy or pandas engines. Runtime policy can choose remote SQL pushdown, local DuckDB execution, or existing pandas behavior according to data location, expectation shape, and operator preference.
+The proposal therefore adds an Arrow-native vNext path while the mature SQLAlchemy and pandas
+engines remain available to existing users during migration. The new path always evaluates in
+DuckDB. Its source boundary can push safe projection and filtering into Snowflake or DuckDB's
+CSV/Parquet scans to avoid transferring or materializing irrelevant data.
+
+## Phase 1 implementation status
+
+Phase 1 now has a reviewable vertical slice on this branch:
+
+- a versioned, JSON-round-trippable `ValidationPlan` with typed domains, schemas, scalars,
+  predicates, metrics, success assertions, and diagnostic evidence requests;
+- separate logical and physical plans, with aggregate fusion and explain output;
+- explicit compiler capability declarations and early rejection of unsupported nodes;
+- one typed predicate model compiled by both Snowflake and DuckDB;
+- an `ExtractionRequest` plus source capability contract for projection and filtering;
+- Snowflake ADBC table/query assets that push projection and filtering into extraction SQL;
+- local CSV/Parquet assets that apply projection and filtering to DuckDB's lazy file scan before
+  the narrowed relation is materialized once;
+- Arrow memory, Arrow IPC, and DuckDB replay strategies with batch-owned cleanup;
+- unit, integration, cross-engine parity, and live Snowflake key-pair coverage.
+
+One deliberate boundary remains: GX's current interactive Validator loads a batch before it knows
+the complete set of Expectations that will run. Phase 1 therefore exposes explicit extraction
+options. Automatic derivation of the minimum projection and safe source filter requires suite-level
+planning before batch acquisition; that orchestration change is the next phase. An Expectation's
+failure predicate must never be pushed down as a source filter because doing so would change row
+counts, denominators, unexpected percentages, and diagnostics.
 
 ## Motivation
 
@@ -125,16 +157,9 @@ The practical issue is therefore not “SQLAlchemy bad because rows.” It is:
 ```mermaid
 flowchart LR
     E[Expectation configuration] --> PLAN[Typed ValidationPlan]
-    PLAN --> POLICY{Execution policy}
-
-    POLICY -->|remote is cheaper / supported| REMOTE[Remote SQL compiler]
-    REMOTE --> SRC[Datasource transport]
-    SRC --> DB[(Database)]
-    DB --> SMALL[Small metric result]
-
-    POLICY -->|local vectorized execution| EXTRACT[Projection/filter extraction SQL]
+    PLAN --> EXTRACT[Safe projection/filter extraction plan]
     EXTRACT --> ADBC[ADBC ArrowBatchSource]
-    ADBC --> DB
+    ADBC --> DB[(Snowflake)]
     DB --> STREAM[Arrow RecordBatchReader]
     STREAM --> REPLAY{ReplayableBatch policy}
     REPLAY -->|small| TABLE[In-memory Arrow Table]
@@ -144,7 +169,6 @@ flowchart LR
     IPC --> DUCK
     TEMP --> DUCK
     DUCK --> RESULT[GX ValidationResult]
-    SMALL --> RESULT
 ```
 
 ### Architectural principle
@@ -156,7 +180,9 @@ Transport, replay, and execution must be independently replaceable:
 - **Execution** answers: where and how are metric queries evaluated?
 - **Semantics** answer: what counts as success and what result details are required?
 
-ADBC is the canonical transport abstraction for the new columnar path, not the expectation compiler. DuckDB is the canonical local execution target, while remote SQL pushdown remains available when moving data would be wasteful.
+ADBC is the canonical Snowflake transport abstraction for the new columnar path, not the
+expectation compiler. DuckDB is the canonical execution target. Source pushdown is limited to
+semantics-preserving extraction projection and filtering.
 
 ## Proposed contracts
 
@@ -523,6 +549,20 @@ Overlapping `dbt-expectations` macros may be used as an additional semantic orac
 
 ## Phased migration
 
+The original phase numbering below describes upstreamable delivery slices. The branch has already
+implemented prototypes across Phases 0-5 because a credible Phase 1 architecture needed a complete
+vertical slice. “Prototype complete” does not mean the production gates in Phase 6 are complete.
+
+| Phase | Branch status | Remaining production work |
+|---|---|---|
+| 0: consolidation | Complete | Publish a reviewable RFC/PR stack |
+| 1: ADBC transport | Prototype complete | Cancellation, telemetry, platform matrix, browser-auth exercise |
+| 2: replay lifecycle | Complete for memory/IPC/DuckDB strategies | Disk-pressure and failure-injection qualification |
+| 3: typed plan | Initial subset complete | Suite-to-plan adapter and broader expectation coverage |
+| 4: fusion | Initial aggregate subset complete | Grouped metrics and broader diagnostics |
+| 5: opt-in datasource | Prototype complete | Public API/schema/docs and acceptance gates |
+| 6: production readiness | Not complete | Benchmarks, packaging, security and correctness corpus |
+
 ```mermaid
 flowchart TD
     P0[Phase 0: consolidate existing spikes] --> P1[Phase 1: ADBC ArrowBatchSource]
@@ -560,7 +600,7 @@ flowchart TD
 
 - Define the typed expectation-domain, predicate, metric, and result-detail IR.
 - Adapt an initial expectation subset without constructing SQLAlchemy expressions.
-- Compile the same plan to DuckDB SQL and Snowflake pushdown SQL.
+- Compile validation metrics to DuckDB SQL and safe extraction predicates to Snowflake SQL.
 
 ### Phase 4: query fusion
 
@@ -576,8 +616,8 @@ flowchart TD
 
 ### Phase 6 and beyond
 
-- Expand expectation and backend coverage based on measured user value.
-- Consider additional ADBC sources driver by driver.
+- Expand expectation coverage based on measured user value.
+- Keep additional ADBC databases outside the initial Snowflake/local-file scope.
 - Complete broad platform packaging, installation UX, and production documentation.
 - Change defaults only through a separate RFC backed by production evidence.
 

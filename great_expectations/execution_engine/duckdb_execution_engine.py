@@ -35,6 +35,7 @@ from great_expectations.execution_engine.metric_execution_plan import (
     MetricExecutionPlan,
     MetricExpression,
     MetricPlanDiagnostics,
+    PredicateExpression,
     ValidationPlan,
 )
 from great_expectations.expectations.row_conditions import (
@@ -246,6 +247,44 @@ class DuckDBExecutionEngine(ExecutionEngine):
             previous.close()
         super().load_batch_data(batch_id=batch_id, batch_data=batch_data)
 
+    def _batch_data_from_path_spec(self, batch_spec: PathBatchSpec) -> DuckDBBatchData:
+        path = batch_spec.path
+        reader_options = dict(batch_spec.reader_options or {})
+        reader_method = batch_spec.reader_method
+        if reader_method == "read_parquet" or str(path).lower().endswith((".parquet", ".pq")):
+            scan_relation = self.connection.read_parquet(path, **reader_options)
+        else:
+            scan_relation = self.connection.read_csv(path, **reader_options)
+
+        projection = batch_spec.get("projection")
+        row_filter = batch_spec.get("row_filter")
+        if projection:
+            scan_relation = scan_relation.project(
+                ", ".join(quote_ident(column) for column in projection)
+            )
+        if row_filter is not None:
+            if not isinstance(row_filter, PredicateExpression):
+                raise gx_exceptions.BatchSpecError(  # noqa: TRY003 # FIXME CoP
+                    "PathBatchSpec row_filter must be a typed PredicateExpression."
+                )
+            scan_relation = scan_relation.filter(
+                DuckDBMetricCompiler().compile_predicate(row_filter)
+            )
+
+        # Materialize once after projection/filter pushdown. Later metric queries
+        # reuse the narrowed in-memory columnar table rather than rescanning the file.
+        table_name = f"_gx_batch_{uuid.uuid4().hex}"
+        self.connection.execute(
+            f"CREATE TEMP TABLE {quote_ident(table_name)} AS SELECT * FROM scan_relation"
+        )
+        return self._track_batch_data(
+            DuckDBBatchData(
+                execution_engine=self,
+                relation=self.connection.table(table_name),
+                owned_resources=(_TemporaryTable(self.connection, table_name),),
+            )
+        )
+
     @override
     def get_batch_data_and_markers(
         self, batch_spec: BatchSpec
@@ -281,35 +320,7 @@ class DuckDBExecutionEngine(ExecutionEngine):
                     ) from e
             batch_spec.batch_data = "DuckDBRelation"
         elif isinstance(batch_spec, PathBatchSpec):
-            path = batch_spec.path
-            reader_options = dict(batch_spec.reader_options or {})
-            reader_method = batch_spec.reader_method
-            if reader_method == "read_parquet" or str(path).lower().endswith((".parquet", ".pq")):
-                scan_relation = self.connection.read_parquet(path, **reader_options)
-            else:
-                scan_relation = self.connection.read_csv(path, **reader_options)  # noqa: F841 # FIXME CoP
-            # Materialize the scan into a real table rather than keeping the lazy
-            # file-scan relation: every bundled metric query and condition lookup
-            # calls .aggregate()/.filter() on this batch independently, and without
-            # materializing, DuckDB re-parses the source file from scratch on each
-            # one. A one-time materialization here means every later query hits an
-            # in-memory columnar table instead. Using a TEMP table (rather than
-            # scan_relation.create(), which is permanent) scopes it to this
-            # connection's session -- it's dropped automatically on self.close(),
-            # never touches an on-disk connection_string database, and works even
-            # when that database is opened read-only.
-            table_name = f"_gx_batch_{uuid.uuid4().hex}"
-            self.connection.execute(
-                f"CREATE TEMP TABLE {quote_ident(table_name)} AS SELECT * FROM scan_relation"
-            )
-            relation = self.connection.table(table_name)
-            typed_batch_data = self._track_batch_data(
-                DuckDBBatchData(
-                    execution_engine=self,
-                    relation=relation,
-                    owned_resources=(_TemporaryTable(self.connection, table_name),),
-                )
-            )
+            typed_batch_data = self._batch_data_from_path_spec(batch_spec)
         else:
             raise gx_exceptions.BatchSpecError(  # noqa: TRY003 # FIXME CoP
                 "batch_spec must be of type RuntimeDataBatchSpec or PathBatchSpec for "

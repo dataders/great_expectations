@@ -14,6 +14,11 @@ from great_expectations.datasource.fluent.snowflake_adbc_datasource import (
 from great_expectations.datasource.fluent.sources import DataSourceManager
 from great_expectations.execution_engine.arrow_batch_source import ArrowQueryStream
 from great_expectations.execution_engine.duckdb_batch_data import DuckDBBatchData
+from great_expectations.execution_engine.metric_execution_plan import (
+    ColumnReference,
+    ComparisonOperator,
+    ComparisonPredicate,
+)
 
 if TYPE_CHECKING:
     from great_expectations.data_context import EphemeralDataContext
@@ -106,6 +111,34 @@ def test_table_asset_quotes_namespace() -> None:
 
     assert isinstance(asset, SnowflakeADBCTableAsset)
     assert asset._query() == 'SELECT * FROM "raw"."landing"."odd""table"'
+
+
+def test_table_asset_pushes_projection_and_typed_filter_to_snowflake(
+    ephemeral_context_with_defaults: EphemeralDataContext,
+) -> None:
+    datasource = _datasource(arrow_replay_strategy="memory")
+    datasource._data_context = ephemeral_context_with_defaults
+    source = _Source()
+    datasource._arrow_source = source
+    asset = datasource.add_table_asset(name="events", table_name="EVENTS")
+    request = asset.build_batch_request(
+        options={
+            "columns": ["id", "value"],
+            "row_filter": ComparisonPredicate(
+                ColumnReference("value"),
+                ComparisonOperator.GREATER_THAN_OR_EQUAL,
+                20,
+            ),
+        }
+    )
+
+    asset.get_batch(request)
+
+    assert source.calls[-1] == (
+        'SELECT "id", "value" FROM "analytics"."quality"."EVENTS" WHERE "value" >= 20',
+        None,
+        "gx_validation_snowflake_adbc_events",
+    )
 
 
 @pytest.mark.parametrize("strategy", ["memory", "ipc", "duckdb"])

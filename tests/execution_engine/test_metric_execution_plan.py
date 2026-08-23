@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import math
+from datetime import date
+from decimal import Decimal
 
 import pandas as pd
 import pytest
@@ -14,6 +16,7 @@ from great_expectations.execution_engine.metric_execution_plan import (
     AggregateFunction,
     AggregateMetricExpression,
     AndPredicate,
+    AssertionSpec,
     BetweenPredicate,
     BooleanPredicate,
     ColumnComparisonPredicate,
@@ -21,14 +24,22 @@ from great_expectations.execution_engine.metric_execution_plan import (
     ComparisonOperator,
     ComparisonPredicate,
     ConditionalCountMetricExpression,
+    DataType,
+    EvidenceRequest,
     InSetPredicate,
+    LiteralValue,
     MetricExecutionPlan,
     MetricExpression,
+    MetricReference,
     NotPredicate,
     NullPredicate,
+    RatioValue,
     RegexPredicate,
     ResultDetailLevel,
+    ScalarType,
+    ScalarValue,
     ValidationPlan,
+    ValueComparisonAssertion,
 )
 from great_expectations.execution_engine.snowflake_metric_compiler import (
     SnowflakeMetricCompiler,
@@ -117,6 +128,60 @@ def test_validation_plan_preserves_logical_domains_and_result_requirements() -> 
     assert plan.metrics[0].result.unexpected_index_columns == ("id",)
     assert plan.metrics[0].result.return_unexpected_index_query
     assert MetricExecutionPlan.from_validation_plan(plan).logical_metric_count == 1
+
+
+def test_validation_plan_round_trips_typed_values_assertions_and_evidence() -> None:
+    computation = _computation(
+        "column_values.between.unexpected_count",
+        ConditionalCountMetricExpression(
+            ComparisonPredicate(
+                ColumnReference("created_at", DataType(ScalarType.DATE)),
+                ComparisonOperator.GREATER_THAN_OR_EQUAL,
+                date(2026, 1, 1),
+            )
+        ),
+        {"batch_id": "batch", "column": "created_at"},
+        {"result_format": "COMPLETE"},
+    )
+    metric_id = computation.metric_configuration.id
+    logical = ValidationPlan.from_computations([computation])
+    plan = ValidationPlan(
+        metrics=logical.metrics,
+        assertions=(
+            AssertionSpec(
+                id="mostly-valid",
+                expression=ValueComparisonAssertion(
+                    left=RatioValue(
+                        numerator=MetricReference(metric_id),
+                        denominator=LiteralValue(10),
+                    ),
+                    operator=ComparisonOperator.LESS_THAN_OR_EQUAL,
+                    right=LiteralValue(Decimal("0.10")),
+                ),
+            ),
+        ),
+    )
+
+    restored = ValidationPlan.from_json(plan.to_json())
+
+    assert restored == plan
+    assert isinstance(restored.metrics[0].evidence, EvidenceRequest)
+    assert restored.metrics[0].evidence.requires_unexpected_rows
+    assert restored.evaluate_assertions({metric_id: 1}) == {"mostly-valid": True}
+    assert "mostly-valid" in restored.explain()
+    assert "COMPLETE" in restored.explain()
+
+
+def test_typed_literals_compile_consistently_for_duckdb_and_snowflake() -> None:
+    predicate = ComparisonPredicate(
+        ColumnReference("created_at"),
+        ComparisonOperator.GREATER_THAN_OR_EQUAL,
+        ScalarValue.from_python(date(2026, 1, 1)),
+    )
+
+    expected = "\"created_at\" >= DATE '2026-01-01'"
+    assert DuckDBMetricCompiler().compile_predicate(predicate) == expected
+    assert SnowflakeMetricCompiler().compile_predicate(predicate) == expected
 
 
 def test_plan_separates_different_domains() -> None:
