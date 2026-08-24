@@ -5,11 +5,19 @@ import pytest
 
 from great_expectations import get_context
 from great_expectations.compatibility.pyarrow import pyarrow as pa
+from great_expectations.core import ExpectationSuite
+from great_expectations.execution_engine.duckdb_batch_data import DuckDBBatchData
 from great_expectations.execution_engine.metric_execution_plan import (
     ColumnReference,
     ComparisonOperator,
     ComparisonPredicate,
 )
+from great_expectations.expectations.core import (
+    ExpectColumnMeanToBeBetween,
+    ExpectColumnValuesToNotBeNull,
+    ExpectTableRowCountToEqual,
+)
+from great_expectations.expectations.row_conditions import Column
 
 
 @pytest.mark.integration
@@ -68,6 +76,76 @@ def test_local_file_projection_and_filter_feed_duckdb_validation(tmp_path) -> No
         )
         assert result.success
         assert result.result["observed_value"] == 25.0
+    finally:
+        execution_engine = datasource.execution_engine
+        if execution_engine is not None:
+            execution_engine.close()
+
+
+@pytest.mark.integration
+@pytest.mark.duckdb
+def test_suite_projection_is_planned_before_local_file_acquisition(tmp_path) -> None:
+    path = tmp_path / "suite-values.csv"
+    path.write_text("id,value,unused\n1,10,x\n2,20,y\n3,30,z\n")
+    suite = ExpectationSuite(
+        name="projected-suite",
+        expectations=[
+            ExpectTableRowCountToEqual(value=3),
+            ExpectColumnMeanToBeBetween(column="value", min_value=20, max_value=20),
+        ],
+    )
+    context = get_context(mode="ephemeral")
+    datasource = context.data_sources.add_duckdb(name="duckdb-suite-pushdown")
+    try:
+        asset = datasource.add_csv_asset(name="values", path=str(path))
+        validator = context.get_validator(
+            expectation_suite=suite,
+            batch_request=asset.build_batch_request(),
+        )
+        batch_data = datasource.get_execution_engine().batch_manager.active_batch_data
+
+        assert isinstance(batch_data, DuckDBBatchData)
+        assert batch_data.relation.columns == ["value"]
+        result = validator.validate()
+        assert result.success
+    finally:
+        execution_engine = datasource.execution_engine
+        if execution_engine is not None:
+            execution_engine.close()
+
+
+@pytest.mark.integration
+@pytest.mark.duckdb
+def test_shared_suite_condition_is_filtered_before_local_file_materialization(tmp_path) -> None:
+    path = tmp_path / "condition-values.csv"
+    path.write_text("id,value,name,active,unused\n1,10,x,true,a\n2,20,,false,b\n3,30,z,true,c\n")
+    condition = Column("active") == True  # noqa: E712
+    suite = ExpectationSuite(
+        name="filtered-suite",
+        expectations=[
+            ExpectColumnMeanToBeBetween(
+                column="value",
+                min_value=20,
+                max_value=20,
+                row_condition=condition,
+            ),
+            ExpectColumnValuesToNotBeNull(column="name", row_condition=condition),
+        ],
+    )
+    context = get_context(mode="ephemeral")
+    datasource = context.data_sources.add_duckdb(name="duckdb-suite-filter")
+    try:
+        asset = datasource.add_csv_asset(name="values", path=str(path))
+        validator = context.get_validator(
+            expectation_suite=suite,
+            batch_request=asset.build_batch_request(),
+        )
+        batch_data = datasource.get_execution_engine().batch_manager.active_batch_data
+
+        assert isinstance(batch_data, DuckDBBatchData)
+        assert batch_data.relation.columns == ["value", "active", "name"]
+        assert batch_data.relation.fetchall() == [(10, True, "x"), (30, True, "z")]
+        assert validator.validate().success
     finally:
         execution_engine = datasource.execution_engine
         if execution_engine is not None:

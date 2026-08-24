@@ -102,7 +102,15 @@ class _SnowflakeADBCAsset(DataAsset):
 
     @override
     def get_batch_identifiers_list(self, batch_request: BatchRequest) -> List[dict]:
-        return [IDDict(batch_request.options)]
+        return [IDDict(self._metadata_options(batch_request.options))]
+
+    @staticmethod
+    def _metadata_options(options: BatchParameters) -> dict:
+        metadata_options = dict(options)
+        row_filter = metadata_options.get("row_filter")
+        if isinstance(row_filter, PredicateExpression):
+            metadata_options["row_filter"] = SnowflakeMetricCompiler().compile_predicate(row_filter)
+        return metadata_options
 
     @override
     def build_batch_request(
@@ -168,7 +176,7 @@ class _SnowflakeADBCAsset(DataAsset):
             datasource_name=datasource.name,
             data_connector_name=_DATA_CONNECTOR_NAME,
             data_asset_name=self.name,
-            batch_identifiers=IDDict(batch_request.options),
+            batch_identifiers=IDDict(self._metadata_options(batch_request.options)),
             batch_spec_passthrough=None,
         )
         batch_metadata: BatchMetadata = self._get_batch_metadata_from_batch_request(

@@ -6,6 +6,7 @@ import pytest
 
 import great_expectations as gx
 from great_expectations.compatibility.pyarrow import pyarrow as pa
+from great_expectations.core import ExpectationSuite
 from great_expectations.datasource.fluent.snowflake_adbc_datasource import (
     SnowflakeADBCDatasource,
 )
@@ -18,12 +19,16 @@ from great_expectations.execution_engine.metric_execution_plan import (
     ColumnComparisonPredicate,
     ColumnReference,
     ComparisonOperator,
-    ComparisonPredicate,
     ConditionalCountMetricExpression,
 )
 from great_expectations.execution_engine.snowflake_metric_compiler import (
     SnowflakeMetricCompiler,
 )
+from great_expectations.expectations.core import (
+    ExpectColumnMeanToBeBetween,
+    ExpectColumnValuesToNotBeNull,
+)
+from great_expectations.expectations.row_conditions import Column
 
 
 class _Resource:
@@ -166,29 +171,41 @@ def test_live_snowflake_adbc_stream_is_validated_by_duckdb(tmp_path) -> None:
     try:
         asset = datasource.add_query_asset(
             name="arrow_values",
-            query=("SELECT column1 AS id, column2 AS value FROM VALUES (1, 10), (2, 20), (3, 30)"),
+            query=(
+                "SELECT column1 AS id, column2 AS value, column3 AS active "
+                "FROM VALUES (1, 10, TRUE), (2, 20, FALSE), (3, 30, TRUE)"
+            ),
+        )
+        condition = Column("ACTIVE") == True  # noqa: E712
+        suite = ExpectationSuite(
+            name="live-pushdown-suite",
+            expectations=[
+                ExpectColumnMeanToBeBetween(
+                    column="VALUE",
+                    min_value=20,
+                    max_value=20,
+                    row_condition=condition,
+                ),
+                ExpectColumnValuesToNotBeNull(
+                    column="ID",
+                    row_condition=condition,
+                ),
+            ],
         )
         validator = context.get_validator(
-            batch_request=asset.build_batch_request(
-                options={
-                    "columns": ["ID", "VALUE"],
-                    "row_filter": ComparisonPredicate(
-                        ColumnReference("VALUE"),
-                        ComparisonOperator.GREATER_THAN_OR_EQUAL,
-                        20,
-                    ),
-                }
-            )
+            expectation_suite=suite,
+            batch_request=asset.build_batch_request(),
         )
 
-        row_count = validator.expect_table_row_count_to_equal(2)
-        mean = validator.expect_column_mean_to_be_between(
-            column="VALUE", min_value=25, max_value=25
+        validation = validator.validate()
+        assert validation.success
+        assert (
+            datasource.get_execution_engine().batch_manager.active_batch_data.relation.fetchall()
+            == [
+                (10, True, 1),
+                (30, True, 3),
+            ]
         )
-
-        assert row_count.success
-        assert mean.success
-        assert mean.result["observed_value"] == 25.0
 
         compiler = SnowflakeMetricCompiler()
         expressions = (
