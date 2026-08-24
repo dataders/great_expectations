@@ -187,6 +187,28 @@ def test_source_close_releases_outstanding_stream(monkeypatch) -> None:
         _ = stream.reader
 
 
+def test_failed_cancellation_still_closes_stream_resources(monkeypatch) -> None:
+    cursor = FakeCursor()
+    connection = FakeConnection(cursor)
+
+    def fail_cancel() -> None:
+        raise RuntimeError("cancel failed")
+
+    cursor.adbc_cancel = fail_cancel
+    monkeypatch.setattr(
+        "great_expectations.execution_engine.snowflake_adbc.adbc_dbapi.connect",
+        lambda **_: connection,
+    )
+    source = SnowflakeADBCArrowBatchSource(_key_pair_config())
+
+    with pytest.raises(RuntimeError, match="cancel failed"):
+        with source.execute("SELECT 1") as stream:
+            stream.cancel()
+
+    assert cursor.closed
+    assert connection.closed
+
+
 def test_execute_translates_driver_error_and_cleans_up(monkeypatch) -> None:
     cursor = FakeCursor()
     connection = FakeConnection(cursor)

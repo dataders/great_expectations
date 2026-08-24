@@ -10,6 +10,7 @@ from great_expectations.datasource.fluent.snowflake_adbc_datasource import (
     SnowflakeADBCDatasource,
 )
 from great_expectations.execution_engine.arrow_batch_source import ArrowQueryStream
+from great_expectations.execution_engine.arrow_replay import ArrowReplayLimitExceeded
 from great_expectations.execution_engine.metric_execution_plan import (
     AggregateFunction,
     AggregateMetricExpression,
@@ -26,13 +27,17 @@ from great_expectations.execution_engine.snowflake_metric_compiler import (
 
 
 class _Resource:
+    def __init__(self) -> None:
+        self.closed = False
+
     def close(self) -> None:
-        pass
+        self.closed = True
 
 
 class _ArrowSource:
     def __init__(self) -> None:
         self.query_count = 0
+        self.resources: list[tuple[_Resource, _Resource]] = []
 
     def execute(self, sql, parameters=None, *, query_tag=None) -> ArrowQueryStream:
         self.query_count += 1
@@ -43,10 +48,13 @@ class _ArrowSource:
                 "nullable": [None, 1, None],
             }
         )
+        cursor = _Resource()
+        connection = _Resource()
+        self.resources.append((cursor, connection))
         return ArrowQueryStream(
             reader=pa.RecordBatchReader.from_batches(table.schema, table.to_batches()),
-            cursor=_Resource(),
-            connection=_Resource(),
+            cursor=cursor,
+            connection=connection,
         )
 
     def test_connection(self) -> None:
@@ -94,6 +102,35 @@ def test_adbc_arrow_stream_is_validated_by_duckdb(mocker, tmp_path) -> None:
     assert pair_equal.result["unexpected_count"] == 3
     assert pair_greater.success
     assert source.query_count == 2  # asset connection probe plus one validation extraction
+
+
+@pytest.mark.integration
+@pytest.mark.duckdb
+def test_adbc_replay_limit_aborts_without_leaking_ipc_artifact(mocker, tmp_path) -> None:
+    source = _ArrowSource()
+    mocker.patch.object(SnowflakeADBCDatasource, "get_arrow_source", return_value=source)
+    context = gx.get_context(mode="ephemeral")
+    datasource = context.data_sources.add_snowflake_adbc(
+        name="snowflake_adbc_limited",
+        account="org-account",
+        user="gx_user",
+        database="analytics",
+        schema="quality",
+        warehouse="compute_wh",
+        role="quality_role",
+        private_key_path="/keys/rsa_key.p8",
+        arrow_replay_strategy="ipc",
+        arrow_replay_directory=str(tmp_path),
+        arrow_replay_max_arrow_bytes=1,
+    )
+    asset = datasource.add_table_asset(name="events", table_name="EVENTS")
+
+    with pytest.raises(ArrowReplayLimitExceeded, match="max_arrow_bytes"):
+        asset.get_batch(asset.build_batch_request())
+
+    assert source.query_count == 2
+    assert list(tmp_path.iterdir()) == []
+    assert all(cursor.closed and connection.closed for cursor, connection in source.resources)
 
 
 @pytest.mark.integration

@@ -285,6 +285,8 @@ class SnowflakeADBCDatasource(Datasource):
         "duckdb_connection_string",
         "arrow_replay_strategy",
         "arrow_replay_directory",
+        "arrow_replay_max_arrow_bytes",
+        "arrow_replay_min_free_disk_bytes",
     }
 
     type: Literal["snowflake_adbc"] = "snowflake_adbc"
@@ -306,6 +308,8 @@ class SnowflakeADBCDatasource(Datasource):
     duckdb_connection_string: ConfigStr | str | None = None
     arrow_replay_strategy: Literal["memory", "ipc", "duckdb"] = "ipc"
     arrow_replay_directory: ConfigStr | str | None = None
+    arrow_replay_max_arrow_bytes: pydantic.PositiveInt | None = None
+    arrow_replay_min_free_disk_bytes: pydantic.NonNegativeInt = 0
     assets: List[SnowflakeADBCTableAsset | SnowflakeADBCQueryAsset] = []
 
     _arrow_source: SnowflakeADBCArrowBatchSource | None = pydantic.PrivateAttr(None)
@@ -393,6 +397,8 @@ class SnowflakeADBCDatasource(Datasource):
                 include={
                     "duckdb_connection_string",
                     "arrow_replay_directory",
+                    "arrow_replay_max_arrow_bytes",
+                    "arrow_replay_min_free_disk_bytes",
                 },
                 exclude_none=True,
                 config_provider=self._config_provider,
@@ -402,6 +408,8 @@ class SnowflakeADBCDatasource(Datasource):
                 connection_string=values.get("duckdb_connection_string"),
                 arrow_replay_strategy=self.arrow_replay_strategy,
                 arrow_replay_directory=values.get("arrow_replay_directory"),
+                arrow_replay_max_arrow_bytes=values.get("arrow_replay_max_arrow_bytes"),
+                arrow_replay_min_free_disk_bytes=values.get("arrow_replay_min_free_disk_bytes", 0),
             )
         return self._execution_engine
 

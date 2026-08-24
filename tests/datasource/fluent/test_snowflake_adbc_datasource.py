@@ -99,6 +99,18 @@ def test_key_pair_requires_exactly_one_key_source() -> None:
         _datasource(private_key="also-a-key")
 
 
+def test_replay_resource_limits_are_passed_to_duckdb() -> None:
+    datasource = _datasource(
+        arrow_replay_max_arrow_bytes=1024,
+        arrow_replay_min_free_disk_bytes=2048,
+    )
+
+    engine = datasource.get_execution_engine()
+
+    assert engine._arrow_replay_limits.max_arrow_bytes == 1024
+    assert engine._arrow_replay_limits.minimum_free_disk_bytes == 2048
+
+
 def test_table_asset_quotes_namespace() -> None:
     datasource = _datasource()
     datasource._arrow_source = _Source()

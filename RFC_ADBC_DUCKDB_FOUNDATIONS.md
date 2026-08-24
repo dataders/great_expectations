@@ -557,7 +557,7 @@ vertical slice. “Prototype complete” does not mean the production gates in P
 |---|---|---|
 | 0: consolidation | Complete | Publish a reviewable RFC/PR stack |
 | 1: ADBC transport | Prototype complete | Cancellation, telemetry, platform matrix, browser-auth exercise |
-| 2: replay lifecycle | Complete for memory/IPC/DuckDB strategies | Disk-pressure and failure-injection qualification |
+| 2: replay lifecycle | Complete | Larger-scale disk-pressure and platform qualification |
 | 3: typed plan | Initial subset complete | Suite-to-plan adapter and broader expectation coverage |
 | 4: fusion | Initial aggregate subset complete | Grouped metrics and broader diagnostics |
 | 5: opt-in datasource | Prototype complete | Public API/schema/docs and acceptance gates |
@@ -595,6 +595,14 @@ flowchart TD
 - Expose explicit experimental configuration.
 - Establish memory, disk, and cleanup observability.
 - Make every raw `RecordBatchReader` single-consumption by construction.
+
+Implemented Phase 2 controls include a maximum Arrow-byte budget across all three replay
+strategies, a minimum-free-disk reserve for IPC replay, user-only (`0600`) IPC artifacts,
+per-batch rows/record-batches/Arrow-bytes/storage-bytes diagnostics, and observable close/cleanup
+outcomes. Limit breaches, interrupted readers, failed cancellation, abandoned objects, batch
+eviction, and engine close are covered by cleanup tests. The limits are configured on the
+Snowflake ADBC datasource and enforced by the DuckDB execution engine; no raw reader can be
+replayed directly.
 
 ### Phase 3: validation plans and SQLAlchemy replacement
 

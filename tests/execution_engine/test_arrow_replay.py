@@ -1,13 +1,18 @@
 from __future__ import annotations
 
 import gc
+import stat
 import weakref
 
 import duckdb
 import pytest
 
 from great_expectations.compatibility.pyarrow import pyarrow as pa
-from great_expectations.execution_engine.arrow_replay import ArrowIPCReplay
+from great_expectations.execution_engine.arrow_replay import (
+    ArrowIPCReplay,
+    ArrowReplayLimitExceeded,
+    ArrowReplayLimits,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -34,9 +39,13 @@ def test_ipc_replay_is_memory_mapped_and_repeatable(tmp_path) -> None:
     assert relation.aggregate("sum(value)").fetchone() == (100.0,)
 
     path = replay.path
+    lifecycle = replay.lifecycle
     del relation
     replay.close()
     assert not path.exists()
+    assert lifecycle.closed
+    assert lifecycle.artifact_deleted
+    assert lifecycle.cleanup_error is None
 
 
 def test_ipc_replay_can_preserve_artifact(tmp_path) -> None:
@@ -82,3 +91,57 @@ def test_interrupted_reader_removes_partial_artifact(tmp_path) -> None:
         ArrowIPCReplay.from_reader(InterruptedReader(), directory=tmp_path)
 
     assert list(tmp_path.iterdir()) == []
+
+
+def test_ipc_artifact_is_user_readable_only(tmp_path) -> None:
+    replay = ArrowIPCReplay.from_reader(_reader(), directory=tmp_path)
+    try:
+        assert stat.S_IMODE(replay.path.stat().st_mode) == 0o600
+    finally:
+        replay.close()
+
+
+def test_arrow_byte_limit_aborts_and_removes_partial_artifact(tmp_path) -> None:
+    with pytest.raises(ArrowReplayLimitExceeded, match="max_arrow_bytes"):
+        ArrowIPCReplay.from_reader(
+            _reader(),
+            directory=tmp_path,
+            limits=ArrowReplayLimits(max_arrow_bytes=1),
+        )
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_disk_reserve_limit_aborts_and_removes_partial_artifact(tmp_path, monkeypatch) -> None:
+    class DiskUsage:
+        total = 100
+        used = 99
+        free = 1
+
+    monkeypatch.setattr(
+        "great_expectations.execution_engine.arrow_replay.shutil.disk_usage",
+        lambda _: DiskUsage(),
+    )
+
+    with pytest.raises(ArrowReplayLimitExceeded, match="minimum_free_disk_bytes"):
+        ArrowIPCReplay.from_reader(
+            _reader(),
+            directory=tmp_path,
+            limits=ArrowReplayLimits(minimum_free_disk_bytes=2),
+        )
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_abandoned_replay_records_successful_cleanup(tmp_path) -> None:
+    replay = ArrowIPCReplay.from_reader(_reader(), directory=tmp_path)
+    lifecycle = replay.lifecycle
+    path = replay.path
+
+    del replay
+    gc.collect()
+
+    assert lifecycle.closed
+    assert lifecycle.artifact_deleted
+    assert lifecycle.cleanup_error is None
+    assert not path.exists()
