@@ -212,6 +212,7 @@ module = [
     "mistune.*",
     "moto.*",
     "pact.*",
+    "polars.*",
     "pyarrow.*",
     "pyfakefs.*",
     "pyodbc",
@@ -418,6 +419,7 @@ If you are working in a configuration file you may use the inline comment \
 "trino".msg = "Please do not import trino directly, import from great_expectations.compatibility.trino instead."
 "pyparsing".msg = "Please do not import pyparsing directly, import from great_expectations.compatibility.pyparsing instead."
 "pyarrow".msg = "Please do not import pyarrow directly, import from great_expectations.compatibility.pyarrow instead."
+"polars".msg = "Please do not import polars directly, import from great_expectations.compatibility.polars instead."
 "typing_extensions.override".msg = "Do not import typing_extensions.override directly, import `override` from great_expectations.compatibility.typing_extensions instead."
 # TODO: remove pydantic once our min version is pydantic v2
 "pydantic".msg = "Please do not import pydantic directly, import from great_expectations.compatibility.pydantic instead."
@@ -694,6 +696,7 @@ markers = [
     "docs-creds-needed: mark a test as a docs test that needs additional cloud credentials (these will not run on public forks).",
     "docs-spark: temporarily mark a test as a docs test that depends on spark.",
     "docs: mark a test as a docs test.",
+    "duckdb: mark a test as DuckDB-dependent.",
     "external_sqldialect: mark test as requiring install of an external sql dialect.",
     "filesystem: mark tests using the filesystem as the storage backend.",
     "gcs_deps: mark tests that need google cloud storage dependencies but no credentials",

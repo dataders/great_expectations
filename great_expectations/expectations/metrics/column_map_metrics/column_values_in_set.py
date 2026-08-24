@@ -2,13 +2,18 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-import numpy as np
-
+from great_expectations.compatibility.numpy import np
 from great_expectations.compatibility.pyspark import functions as F
 from great_expectations.execution_engine import (
+    DuckDBExecutionEngine,
     PandasExecutionEngine,
     SparkDFExecutionEngine,
     SqlAlchemyExecutionEngine,
+)
+from great_expectations.execution_engine.metric_execution_plan import (
+    BooleanPredicate,
+    ColumnReference,
+    InSetPredicate,
 )
 from great_expectations.expectations.metrics.map_metric_provider import (
     ColumnMapMetricProvider,
@@ -86,3 +91,12 @@ class ColumnValuesInSet(ColumnMapMetricProvider):
             return F.lit(True)
 
         return column.isin(value_set)
+
+    @column_condition_partial(engine=DuckDBExecutionEngine)
+    def _duckdb(cls, column, value_set, _column_name, **kwargs):
+        if value_set is None:
+            # vacuously true
+            return BooleanPredicate(True)
+        if len(value_set) == 0:
+            return BooleanPredicate(False)
+        return InSetPredicate(ColumnReference(_column_name), tuple(value_set))

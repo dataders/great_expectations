@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import functools
+import inspect
 import logging
 import re
 import urllib.parse
@@ -11,6 +12,7 @@ from typing import (
     Any,
     ClassVar,
     Final,
+    Generator,
     Iterable,
     Literal,
     Type,
@@ -48,6 +50,7 @@ from great_expectations.datasource.fluent.sql_datasource import (
 
 if TYPE_CHECKING:
     from great_expectations.compatibility import sqlalchemy
+    from great_expectations.compatibility.pyarrow import pyarrow as pa
     from great_expectations.compatibility.pydantic.networks import Parts
     from great_expectations.execution_engine import SqlAlchemyExecutionEngine
 
@@ -57,6 +60,48 @@ REQUIRED_QUERY_PARAMS: Final[Iterable[str]] = {  # errors will be thrown if any 
     "warehouse",
     "role",
 }
+
+
+def _get_arrow_fetch_kwargs(
+    fetch_arrow_batches: Any,
+    *,
+    force_microsecond_precision: bool,
+) -> dict[str, bool]:
+    if not force_microsecond_precision:
+        return {}
+
+    fetch_parameters = inspect.signature(fetch_arrow_batches).parameters.values()
+    supports_precision = any(
+        parameter.name == "force_microsecond_precision"
+        or parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in fetch_parameters
+    )
+    if not supports_precision:
+        raise RuntimeError(  # noqa: TRY003 # FIXME CoP
+            "force_microsecond_precision requires snowflake-connector-python 4.3.0 or later"
+        )
+    return {"force_microsecond_precision": True}
+
+
+def _close_snowflake_resource(
+    resource: Any | None,
+    *,
+    resource_name: str,
+    preserving_error: BaseException | None,
+) -> Exception | None:
+    if resource is None:
+        return None
+    try:
+        resource.close()
+    except Exception as error:
+        if preserving_error is not None:
+            LOGGER.warning(
+                "Snowflake %s cleanup failed while preserving an earlier error",
+                resource_name,
+                exc_info=True,
+            )
+        return error
+    return None
 
 
 @functools.lru_cache(maxsize=4)
@@ -736,6 +781,88 @@ class SnowflakeDatasource(SQLDatasource):
         excluded_fields: set[str] = set(SQLDatasource.__fields__.keys())
         # dump as json dict to force serialization of things like AnyUrl
         return self._json_dict(exclude=excluded_fields, exclude_none=True)
+
+    @public_api
+    def query_arrow_record_batches(
+        self,
+        query: str,
+        parameters: Any | None = None,
+        *,
+        max_chunksize: int | None = None,
+        force_microsecond_precision: bool = False,
+    ) -> Generator[pa.RecordBatch, None, None]:
+        """Execute a query with Snowflake's Python connector and yield Arrow RecordBatches.
+
+        Snowflake's public ``fetch_arrow_batches()`` API returns an iterator of
+        ``pyarrow.Table`` objects, despite its name. This method preserves those
+        Snowflake result-chunk boundaries and exposes each Table's zero-copy
+        ``to_batches()`` view as actual ``pyarrow.RecordBatch`` objects.
+
+        The query is executed lazily when the returned iterator is first consumed.
+        Its Snowflake cursor and pooled DBAPI connection remain open until iteration
+        finishes or the iterator is closed. A query with no rows yields no batches.
+
+        Args:
+            query: SQL statement to execute.
+            parameters: Optional bind parameters passed to ``SnowflakeCursor.execute``.
+            max_chunksize: Optional maximum rows per returned RecordBatch. By default,
+                PyArrow preserves the Tables' existing Arrow chunk boundaries.
+            force_microsecond_precision: If ``True``, ask supported Snowflake connector
+                versions to make timestamp schemas consistent across result chunks at
+                the cost of truncating sub-microsecond precision. This option requires
+                snowflake-connector-python 4.3.0 or later. The default ``False`` also
+                works with older supported connector versions.
+
+        Returns:
+            An iterator of ``pyarrow.RecordBatch`` objects.
+
+        Raises:
+            RuntimeError: If ``force_microsecond_precision`` is requested with a
+                Snowflake connector version that does not support it.
+            ValueError: If ``max_chunksize`` is not positive.
+        """
+        if max_chunksize is not None and max_chunksize <= 0:
+            raise ValueError("max_chunksize must be greater than zero")  # noqa: TRY003 # FIXME CoP
+
+        def _fetch() -> Generator[pa.RecordBatch, None, None]:
+            raw_connection = self.get_engine().raw_connection()
+            cursor = None
+            primary_error: BaseException | None = None
+            try:
+                cursor = raw_connection.cursor()
+                if parameters is None:
+                    cursor.execute(query)
+                else:
+                    cursor.execute(query, parameters)
+
+                fetch_arrow_batches = cursor.fetch_arrow_batches
+                fetch_kwargs = _get_arrow_fetch_kwargs(
+                    fetch_arrow_batches,
+                    force_microsecond_precision=force_microsecond_precision,
+                )
+
+                for table in fetch_arrow_batches(**fetch_kwargs):
+                    yield from table.to_batches(max_chunksize=max_chunksize)
+            except BaseException as error:
+                primary_error = error
+                raise
+            finally:
+                cursor_close_error = _close_snowflake_resource(
+                    cursor,
+                    resource_name="cursor",
+                    preserving_error=primary_error,
+                )
+                connection_close_error = _close_snowflake_resource(
+                    raw_connection,
+                    resource_name="connection",
+                    preserving_error=primary_error or cursor_close_error,
+                )
+                if primary_error is None and cursor_close_error is not None:
+                    raise cursor_close_error
+                if primary_error is None and connection_close_error is not None:
+                    raise connection_close_error
+
+        return _fetch()
 
     @override
     def get_execution_engine(self) -> SqlAlchemyExecutionEngine:

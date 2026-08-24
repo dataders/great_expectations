@@ -8,9 +8,14 @@ from great_expectations.core.metric_function_types import (
     SummarizationMetricNameSuffixes,
 )
 from great_expectations.execution_engine import (
+    DuckDBExecutionEngine,
     PandasExecutionEngine,
     SparkDFExecutionEngine,
     SqlAlchemyExecutionEngine,
+)
+from great_expectations.execution_engine.metric_execution_plan import (
+    ColumnReference,
+    RegexPredicate,
 )
 from great_expectations.expectations.metrics.map_metric_provider import (
     ColumnMapMetricProvider,
@@ -53,6 +58,10 @@ class ColumnValuesMatchRegex(ColumnMapMetricProvider):
     def _spark(cls, column, regex, **kwargs):
         return column.rlike(regex)
 
+    @column_condition_partial(engine=DuckDBExecutionEngine)
+    def _duckdb(cls, column, regex, _column_name, **kwargs):
+        return RegexPredicate(ColumnReference(_column_name), regex)
+
 
 class ColumnValuesMatchRegexCount(MetricProvider):
     metric_name = "column_values.match_regex.count"
@@ -73,6 +82,12 @@ class ColumnValuesMatchRegexCount(MetricProvider):
 
     @metric_value(engine=SparkDFExecutionEngine)
     def _spark(*, metrics, **kwargs):
+        return metrics[
+            f"column_values.not_match_regex.{SummarizationMetricNameSuffixes.UNEXPECTED_COUNT.value}"
+        ]
+
+    @metric_value(engine=DuckDBExecutionEngine)
+    def _duckdb(*, metrics, **kwargs):
         return metrics[
             f"column_values.not_match_regex.{SummarizationMetricNameSuffixes.UNEXPECTED_COUNT.value}"
         ]

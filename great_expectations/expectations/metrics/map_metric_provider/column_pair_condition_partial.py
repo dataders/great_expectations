@@ -20,10 +20,20 @@ from great_expectations.core.metric_function_types import (
     MetricPartialFunctionTypes,
 )
 from great_expectations.execution_engine import (
+    DuckDBExecutionEngine,
     ExecutionEngine,
     PandasExecutionEngine,
     SparkDFExecutionEngine,
     SqlAlchemyExecutionEngine,
+)
+from great_expectations.execution_engine.duckdb_sql_utils import quote_ident
+from great_expectations.execution_engine.metric_execution_plan import (
+    AndPredicate,
+    ColumnReference,
+    NotPredicate,
+    NullPredicate,
+    OrPredicate,
+    PredicateExpression,
 )
 from great_expectations.expectations.metrics.metric_provider import (
     metric_partial,
@@ -38,7 +48,7 @@ if TYPE_CHECKING:
     from great_expectations.compatibility import sqlalchemy
 
 
-def column_pair_condition_partial(  # noqa: C901 #  16
+def column_pair_condition_partial(  # noqa: C901, PLR0912, PLR0915 #  16
     engine: Type[ExecutionEngine],
     partial_fn_type: Optional[MetricPartialFunctionTypes] = None,
     **kwargs,
@@ -81,7 +91,7 @@ def column_pair_condition_partial(  # noqa: C901 #  16
                 **kwargs,
             )
             @wraps(metric_fn)
-            def inner_func(  # noqa: PLR0913 # FIXME CoP
+            def inner_func(  # noqa: PLR0913, PLR0917 # FIXME CoP
                 cls,
                 execution_engine: PandasExecutionEngine,
                 metric_domain_kwargs: dict,
@@ -149,7 +159,7 @@ def column_pair_condition_partial(  # noqa: C901 #  16
                 **kwargs,
             )
             @wraps(metric_fn)
-            def inner_func(  # noqa: PLR0913 # FIXME CoP
+            def inner_func(  # noqa: PLR0913, PLR0917 # FIXME CoP
                 cls,
                 execution_engine: SqlAlchemyExecutionEngine,
                 metric_domain_kwargs: dict,
@@ -216,6 +226,8 @@ def column_pair_condition_partial(  # noqa: C901 #  16
             )
 
         def wrapper(metric_fn: Callable):
+            assert partial_fn_type is not None  # mypy has trouble type narrowing with closures
+
             @metric_partial(
                 engine=engine,
                 partial_fn_type=partial_fn_type,
@@ -223,7 +235,7 @@ def column_pair_condition_partial(  # noqa: C901 #  16
                 **kwargs,
             )
             @wraps(metric_fn)
-            def inner_func(  # noqa: PLR0913 # FIXME CoP
+            def inner_func(  # noqa: PLR0913, PLR0917 # FIXME CoP
                 cls,
                 execution_engine: SparkDFExecutionEngine,
                 metric_domain_kwargs: dict,
@@ -258,6 +270,116 @@ def column_pair_condition_partial(  # noqa: C901 #  16
                 )
                 return (
                     ~expected_condition,
+                    compute_domain_kwargs,
+                    accessor_domain_kwargs,
+                )
+
+            return inner_func
+
+        return wrapper
+
+    elif issubclass(engine, DuckDBExecutionEngine):
+        if partial_fn_type is None:
+            partial_fn_type = MetricPartialFunctionTypes.MAP_CONDITION_FN
+
+        partial_fn_type = MetricPartialFunctionTypes(partial_fn_type)
+        if partial_fn_type not in [MetricPartialFunctionTypes.MAP_CONDITION_FN]:
+            raise ValueError(  # noqa: TRY003 # FIXME CoP
+                f"""DuckDBExecutionEngine only supports "{MetricPartialFunctionTypes.MAP_CONDITION_FN.value}" for \
+"column_pair_condition_partial" "partial_fn_type" property."""  # noqa: E501 # FIXME CoP
+            )
+
+        def wrapper(metric_fn: Callable):
+            assert partial_fn_type is not None  # mypy has trouble type narrowing with closures
+
+            @metric_partial(
+                engine=engine,
+                partial_fn_type=partial_fn_type,
+                domain_type=domain_type,
+                **kwargs,
+            )
+            @wraps(metric_fn)
+            def inner_func(  # noqa: PLR0913, PLR0917 # FIXME CoP
+                cls,
+                execution_engine: DuckDBExecutionEngine,
+                metric_domain_kwargs: dict,
+                metric_value_kwargs: dict,
+                metrics: Dict[str, Any],
+                runtime_configuration: dict,
+            ):
+                metric_domain_kwargs = get_dbms_compatible_metric_domain_kwargs(
+                    metric_domain_kwargs=metric_domain_kwargs,
+                    batch_columns_list=metrics["table.columns"],
+                )
+
+                (
+                    relation,
+                    compute_domain_kwargs,
+                    accessor_domain_kwargs,
+                ) = execution_engine.get_compute_domain(
+                    domain_kwargs=metric_domain_kwargs, domain_type=domain_type
+                )
+
+                # noinspection PyPep8Naming
+                column_A_name = accessor_domain_kwargs["column_A"]
+                # noinspection PyPep8Naming
+                column_B_name = accessor_domain_kwargs["column_B"]
+
+                expected_condition = metric_fn(
+                    cls,
+                    quote_ident(column_A_name),
+                    quote_ident(column_B_name),
+                    **metric_value_kwargs,
+                    _column_A_name=column_A_name,
+                    _column_B_name=column_B_name,
+                    _relation=relation,
+                    _metrics=metrics,
+                )
+                if isinstance(expected_condition, PredicateExpression) and kwargs.get(
+                    "null_comparison_is_unexpected", False
+                ):
+                    left = ColumnReference(column_A_name)
+                    right = ColumnReference(column_B_name)
+                    both_present = AndPredicate(
+                        (
+                            NullPredicate(left, is_null=False),
+                            NullPredicate(right, is_null=False),
+                        )
+                    )
+                    expected_when_present = AndPredicate((both_present, expected_condition))
+                    ignore_row_if = metric_domain_kwargs.get(
+                        "ignore_row_if", "both_values_are_missing"
+                    )
+                    if ignore_row_if == "both_values_are_missing":
+                        expected_condition = OrPredicate(
+                            (
+                                expected_when_present,
+                                AndPredicate(
+                                    (
+                                        NullPredicate(left, is_null=True),
+                                        NullPredicate(right, is_null=True),
+                                    )
+                                ),
+                            )
+                        )
+                    elif ignore_row_if == "either_value_is_missing":
+                        expected_condition = OrPredicate(
+                            (
+                                expected_when_present,
+                                NullPredicate(left, is_null=True),
+                                NullPredicate(right, is_null=True),
+                            )
+                        )
+                    elif ignore_row_if == "neither":
+                        expected_condition = expected_when_present
+                    else:
+                        raise ValueError(  # noqa: TRY003 # FIXME CoP
+                            f'Unrecognized value of ignore_row_if ("{ignore_row_if}").'
+                        )
+                return (
+                    NotPredicate(expected_condition)
+                    if isinstance(expected_condition, PredicateExpression)
+                    else f"NOT ({expected_condition})",
                     compute_domain_kwargs,
                     accessor_domain_kwargs,
                 )

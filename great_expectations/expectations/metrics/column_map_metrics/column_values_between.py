@@ -3,17 +3,24 @@ from __future__ import annotations
 import datetime
 from typing import Optional, Union
 
-import pandas as pd
 from dateutil.parser import parse
 
 from great_expectations.compatibility import pyspark
 from great_expectations.compatibility.not_imported import is_version_greater_or_equal
+from great_expectations.compatibility.pandas import pandas as pd
 from great_expectations.compatibility.pyspark import functions as F
 from great_expectations.compatibility.sqlalchemy import sqlalchemy as sa
 from great_expectations.execution_engine import (
+    DuckDBExecutionEngine,
     PandasExecutionEngine,
     SparkDFExecutionEngine,
     SqlAlchemyExecutionEngine,
+)
+from great_expectations.execution_engine.metric_execution_plan import (
+    AndPredicate,
+    ColumnReference,
+    ComparisonOperator,
+    ComparisonPredicate,
 )
 from great_expectations.expectations.metrics.map_metric_provider import (
     ColumnMapMetricProvider,
@@ -320,3 +327,57 @@ class ColumnValuesBetween(ColumnMapMetricProvider):
                 return (column >= F.lit(min_value)) & (column < F.lit(max_value))
 
             return (column >= F.lit(min_value)) & (column <= F.lit(max_value))
+
+    @column_condition_partial(engine=DuckDBExecutionEngine)
+    def _duckdb(  # FIXME CoP
+        cls,
+        column,
+        min_value=None,
+        max_value=None,
+        strict_min=None,
+        strict_max=None,
+        **kwargs,
+    ):
+        if min_value is not None and max_value is not None and min_value > max_value:
+            raise ValueError("min_value cannot be greater than max_value")  # noqa: TRY003 # FIXME CoP
+        if min_value is None and max_value is None:
+            raise ValueError("min_value and max_value cannot both be None")  # noqa: TRY003 # FIXME CoP
+
+        metrics = kwargs.get("_metrics", {})
+        column_name = kwargs.get("_column_name")
+        column_type = _column_type_from_metrics(metrics, column_name)
+        _raise_if_invalid_column_type(column_type)
+        column_reference = ColumnReference(column_name)
+
+        if min_value is None:
+            operator = (
+                ComparisonOperator.LESS_THAN
+                if strict_max
+                else ComparisonOperator.LESS_THAN_OR_EQUAL
+            )
+            return ComparisonPredicate(column_reference, operator, max_value)
+
+        if max_value is None:
+            operator = (
+                ComparisonOperator.GREATER_THAN
+                if strict_min
+                else ComparisonOperator.GREATER_THAN_OR_EQUAL
+            )
+            return ComparisonPredicate(column_reference, operator, min_value)
+
+        min_operator = (
+            ComparisonOperator.GREATER_THAN
+            if strict_min
+            else ComparisonOperator.GREATER_THAN_OR_EQUAL
+        )
+        max_operator = (
+            ComparisonOperator.LESS_THAN
+            if strict_max
+            else ComparisonOperator.LESS_THAN_OR_EQUAL
+        )
+        return AndPredicate(
+            (
+                ComparisonPredicate(column_reference, min_operator, min_value),
+                ComparisonPredicate(column_reference, max_operator, max_value),
+            )
+        )
